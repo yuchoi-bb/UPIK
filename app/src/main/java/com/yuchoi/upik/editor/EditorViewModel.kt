@@ -1,0 +1,356 @@
+package com.yuchoi.upik.editor
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.yuchoi.upik.core.color.Adjustments
+import com.yuchoi.upik.core.color.ColorPipeline
+import com.yuchoi.upik.core.color.FilterItem
+import com.yuchoi.upik.core.color.FilterPresets
+import com.yuchoi.upik.core.color.Lut3D
+import com.yuchoi.upik.core.image.BitmapIO
+import com.yuchoi.upik.core.image.BitmapOps
+import com.yuchoi.upik.core.image.ExportFormat
+import com.yuchoi.upik.core.image.ImageRenderer
+import com.yuchoi.upik.core.resize.ResizeSpec
+import com.yuchoi.upik.data.LutRepository
+import com.yuchoi.upik.data.StickerAsset
+import com.yuchoi.upik.data.StickerRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
+
+class EditorViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val stickerRepo = StickerRepository(application)
+    private val lutRepo = LutRepository(application)
+
+    private val _state = MutableStateFlow(EditorState())
+    val state: StateFlow<EditorState> = _state.asStateFlow()
+
+    private var previewJob: Job? = null
+    private var thumbsJob: Job? = null
+    private val previewVersion = AtomicLong(0)
+    private var thumbBase: Bitmap? = null
+    private var nextStickerId = 1L
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            val custom = runCatching { lutRepo.list() }.getOrDefault(emptyList())
+            val library = runCatching { stickerRepo.list() }.getOrDefault(emptyList())
+            _state.update { it.copy(filters = FilterPresets.items + custom, stickerLibrary = library) }
+        }
+    }
+
+    // ---------------------------------------------------------------- photo
+
+    fun openImage(uri: Uri) {
+        previewJob?.cancel()
+        thumbsJob?.cancel()
+        _state.update { it.copy(isLoading = true) }
+        viewModelScope.launch {
+            try {
+                val loaded = withContext(Dispatchers.IO) { BitmapIO.decodeForEdit(getApplication<Application>(), uri) }
+                val preview = withContext(Dispatchers.Default) {
+                    BitmapOps.downscaleToLongEdge(loaded.bitmap, BitmapIO.PREVIEW_EDGE)
+                }
+                thumbBase = withContext(Dispatchers.Default) {
+                    BitmapOps.downscaleToLongEdge(preview, THUMB_EDGE)
+                }
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        source = loaded.bitmap,
+                        originalWidth = loaded.originalWidth,
+                        originalHeight = loaded.originalHeight,
+                        previewSource = preview,
+                        preview = preview,
+                        filterThumbs = emptyMap(),
+                        filterId = FilterPresets.ORIGINAL_ID,
+                        filterIntensity = 1f,
+                        adjust = Adjustments(),
+                        stickers = emptyList(),
+                        selectedStickerId = null,
+                        resize = ResizeSpec.Original,
+                        tool = EditorTool.FILTER,
+                    )
+                }
+                buildThumbnails(_state.value.filters)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _state.update { it.copy(isLoading = false, message = UiMessage(errorText("사진을 열 수 없어요", t))) }
+            }
+        }
+    }
+
+    fun closeImage() {
+        previewJob?.cancel()
+        thumbsJob?.cancel()
+        thumbBase = null
+        _state.update {
+            it.copy(
+                source = null,
+                previewSource = null,
+                preview = null,
+                filterThumbs = emptyMap(),
+                stickers = emptyList(),
+                selectedStickerId = null,
+            )
+        }
+    }
+
+    fun selectTool(tool: EditorTool) {
+        _state.update {
+            it.copy(tool = tool, selectedStickerId = if (tool == EditorTool.STICKER) it.selectedStickerId else null)
+        }
+    }
+
+    // ---------------------------------------------------------------- filters
+
+    fun selectFilter(id: String) {
+        _state.update { it.copy(filterId = id, filterIntensity = if (it.filterId == id) it.filterIntensity else 1f) }
+        requestPreview()
+    }
+
+    fun setFilterIntensity(value: Float) {
+        _state.update { it.copy(filterIntensity = value.coerceIn(0f, 1f)) }
+        requestPreview()
+    }
+
+    fun importCube(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val item = withContext(Dispatchers.IO) { lutRepo.import(uri) }
+                _state.update {
+                    it.copy(
+                        filters = it.filters + item,
+                        filterId = item.id,
+                        filterIntensity = 1f,
+                        message = UiMessage("'${item.name}' 필터를 추가했어요"),
+                    )
+                }
+                requestPreview()
+                buildThumbnails(listOf(item))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _state.update { it.copy(message = UiMessage(errorText("필터를 가져올 수 없어요", t))) }
+            }
+        }
+    }
+
+    fun deleteCustomFilter(item: FilterItem) {
+        if (!item.isCustom) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { lutRepo.delete(item.id) }
+            _state.update {
+                it.copy(
+                    filters = it.filters.filterNot { f -> f.id == item.id },
+                    filterThumbs = it.filterThumbs - item.id,
+                    filterId = if (it.filterId == item.id) FilterPresets.ORIGINAL_ID else it.filterId,
+                )
+            }
+            requestPreview()
+        }
+    }
+
+    // ---------------------------------------------------------------- adjustments
+
+    fun updateAdjust(transform: (Adjustments) -> Adjustments) {
+        _state.update { it.copy(adjust = transform(it.adjust)) }
+        requestPreview()
+    }
+
+    fun resetAdjust() = updateAdjust { Adjustments() }
+
+    // ---------------------------------------------------------------- stickers
+
+    fun importSticker(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val asset = withContext(Dispatchers.IO) { stickerRepo.import(uri) }
+                _state.update { it.copy(stickerLibrary = listOf(asset) + it.stickerLibrary) }
+                if (_state.value.hasImage) addSticker(asset)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _state.update { it.copy(message = UiMessage(errorText("스티커를 가져올 수 없어요", t))) }
+            }
+        }
+    }
+
+    fun deleteStickerAsset(asset: StickerAsset) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { stickerRepo.delete(asset) }
+            _state.update { it.copy(stickerLibrary = it.stickerLibrary.filterNot { a -> a.path == asset.path }) }
+        }
+    }
+
+    fun addSticker(asset: StickerAsset) {
+        if (!_state.value.hasImage) return
+        viewModelScope.launch {
+            try {
+                val bitmap = withContext(Dispatchers.IO) { stickerRepo.loadFull(asset.path) }
+                val id = nextStickerId++
+                _state.update { s ->
+                    // Offset consecutive stickers a little so they don't stack exactly.
+                    val step = (s.stickers.size % 5) * 0.04f
+                    val placed = PlacedSticker(
+                        id = id,
+                        path = asset.path,
+                        bitmap = bitmap,
+                        transform = StickerTransform(cx = 0.5f + step, cy = 0.5f + step),
+                    )
+                    s.copy(stickers = s.stickers + placed, selectedStickerId = id, tool = EditorTool.STICKER)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _state.update { it.copy(message = UiMessage(errorText("스티커를 추가할 수 없어요", t))) }
+            }
+        }
+    }
+
+    /** Selects a sticker (bringing it to the front), or clears the selection with null. */
+    fun selectSticker(id: Long?) {
+        _state.update { s ->
+            val target = s.stickers.firstOrNull { it.id == id }
+            if (target == null) {
+                s.copy(selectedStickerId = null)
+            } else {
+                s.copy(stickers = s.stickers.filter { it.id != target.id } + target, selectedStickerId = target.id)
+            }
+        }
+    }
+
+    /** [dx]/[dy] are fractions of the image size; [zoom] is a factor; [rotation] in degrees. */
+    fun transformSticker(id: Long, dx: Float, dy: Float, zoom: Float, rotation: Float) {
+        _state.update { s ->
+            s.copy(
+                stickers = s.stickers.map {
+                    if (it.id == id) {
+                        it.copy(transform = StickerGeometry.applyGesture(it.transform, dx, dy, zoom, rotation))
+                    } else {
+                        it
+                    }
+                },
+            )
+        }
+    }
+
+    fun flipSelectedSticker() {
+        _state.update { s ->
+            s.copy(
+                stickers = s.stickers.map {
+                    if (it.id == s.selectedStickerId) it.copy(transform = it.transform.copy(flipped = !it.transform.flipped)) else it
+                },
+            )
+        }
+    }
+
+    fun deleteSelectedSticker() {
+        _state.update { s ->
+            s.copy(stickers = s.stickers.filterNot { it.id == s.selectedStickerId }, selectedStickerId = null)
+        }
+    }
+
+    // ---------------------------------------------------------------- resize & export
+
+    fun setResize(spec: ResizeSpec) {
+        _state.update { it.copy(resize = spec) }
+    }
+
+    fun setExportOptions(format: ExportFormat, quality: Int) {
+        _state.update { it.copy(exportFormat = format, exportQuality = quality.coerceIn(50, 100)) }
+    }
+
+    fun save() {
+        val s = _state.value
+        val source = s.source ?: return
+        if (s.isSaving) return
+        _state.update { it.copy(isSaving = true) }
+        viewModelScope.launch {
+            try {
+                val uri = withContext(Dispatchers.Default) {
+                    val lut = ColorPipeline.bake(resolveLut(s.filterId), s.filterIntensity, s.adjust)
+                    val rendered = ImageRenderer.renderExport(source, lut, s.adjust.vignette, s.stickers, s.resize)
+                    withContext(Dispatchers.IO) {
+                        BitmapIO.saveToGallery(getApplication<Application>(), rendered, s.exportFormat, s.exportQuality)
+                    }
+                }
+                _state.update { it.copy(isSaving = false, message = UiMessage("저장했어요 · 갤러리 Pictures/UPIK", savedUri = uri)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _state.update { it.copy(isSaving = false, message = UiMessage(errorText("저장하지 못했어요", t))) }
+            }
+        }
+    }
+
+    fun consumeMessage(id: Long) {
+        _state.update { if (it.message?.id == id) it.copy(message = null) else it }
+    }
+
+    // ---------------------------------------------------------------- internals
+
+    private fun resolveLut(id: String): Lut3D? = FilterPresets.lut(id) ?: lutRepo.load(id)
+
+    private fun requestPreview() {
+        val s = _state.value
+        val src = s.previewSource ?: return
+        val version = previewVersion.incrementAndGet()
+        previewJob?.cancel()
+        previewJob = viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val lut = ColorPipeline.bake(resolveLut(s.filterId), s.filterIntensity, s.adjust)
+                val rendered = ImageRenderer.applyColor(src, lut, s.adjust.vignette)
+                ensureActive()
+                if (previewVersion.get() == version) _state.update { it.copy(preview = rendered) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _state.update { it.copy(message = UiMessage(errorText("미리보기를 만들 수 없어요", t))) }
+            }
+        }
+    }
+
+    private fun buildThumbnails(items: List<FilterItem>) {
+        val base = thumbBase ?: return
+        val previous = thumbsJob
+        thumbsJob = viewModelScope.launch(Dispatchers.Default) {
+            previous?.join()
+            for (item in items) {
+                ensureActive()
+                val thumb = try {
+                    ImageRenderer.applyColor(base, ColorPipeline.bake(resolveLut(item.id), 1f, Adjustments()), 0f)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    continue
+                }
+                ensureActive()
+                _state.update { it.copy(filterThumbs = it.filterThumbs + (item.id to thumb)) }
+            }
+        }
+    }
+
+    private fun errorText(prefix: String, t: Throwable): String = when (t) {
+        is OutOfMemoryError -> "$prefix: 메모리가 부족해요"
+        else -> "$prefix: ${t.message ?: t.javaClass.simpleName}"
+    }
+
+    private companion object {
+        const val THUMB_EDGE = 200
+    }
+}

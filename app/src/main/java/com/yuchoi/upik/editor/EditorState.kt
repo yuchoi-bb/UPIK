@@ -1,0 +1,68 @@
+package com.yuchoi.upik.editor
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import com.yuchoi.upik.core.color.Adjustments
+import com.yuchoi.upik.core.color.FilterItem
+import com.yuchoi.upik.core.color.FilterPresets
+import com.yuchoi.upik.core.image.ExportFormat
+import com.yuchoi.upik.core.resize.PixelSize
+import com.yuchoi.upik.core.resize.ResizeMath
+import com.yuchoi.upik.core.resize.ResizeSpec
+import com.yuchoi.upik.data.StickerAsset
+
+enum class EditorTool { FILTER, ADJUST, STICKER, RESIZE }
+
+/** A sticker placed on the current photo. */
+data class PlacedSticker(
+    val id: Long,
+    val path: String,
+    val bitmap: Bitmap,
+    val imageBitmap: ImageBitmap = bitmap.asImageBitmap(),
+    val transform: StickerTransform = StickerTransform(),
+) {
+    /** Height / width of the sticker image. */
+    val aspect: Float get() = bitmap.height.toFloat() / bitmap.width.toFloat()
+}
+
+data class UiMessage(
+    val text: String,
+    val savedUri: Uri? = null,
+    val id: Long = System.nanoTime(),
+)
+
+data class EditorState(
+    val isLoading: Boolean = false,
+    /** Edit-resolution source (≤ 4096px long edge). Null when no photo is open. */
+    val source: Bitmap? = null,
+    val originalWidth: Int = 0,
+    val originalHeight: Int = 0,
+    /** Downscaled copy of [source] that the preview is rendered from. */
+    val previewSource: Bitmap? = null,
+    /** [previewSource] with the current colour settings applied (stickers are drawn live). */
+    val preview: Bitmap? = null,
+    val filters: List<FilterItem> = FilterPresets.items,
+    val filterThumbs: Map<String, Bitmap> = emptyMap(),
+    val filterId: String = FilterPresets.ORIGINAL_ID,
+    val filterIntensity: Float = 1f,
+    val adjust: Adjustments = Adjustments(),
+    val stickerLibrary: List<StickerAsset> = emptyList(),
+    val stickers: List<PlacedSticker> = emptyList(),
+    val selectedStickerId: Long? = null,
+    val resize: ResizeSpec = ResizeSpec.Original,
+    val exportFormat: ExportFormat = ExportFormat.JPEG,
+    val exportQuality: Int = 95,
+    val tool: EditorTool = EditorTool.FILTER,
+    val isSaving: Boolean = false,
+    val message: UiMessage? = null,
+) {
+    val hasImage: Boolean get() = source != null
+
+    val outputSize: PixelSize?
+        get() = source?.let { ResizeMath.target(it.width, it.height, resize) }
+
+    val selectedSticker: PlacedSticker?
+        get() = stickers.firstOrNull { it.id == selectedStickerId }
+}

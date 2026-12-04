@@ -1,0 +1,331 @@
+package com.yuchoi.upik.ui
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.PhotoFilter
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yuchoi.upik.editor.EditorTool
+import com.yuchoi.upik.editor.EditorViewModel
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EditorScreen(vm: EditorViewModel) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val snackbarHost = remember { SnackbarHostState() }
+
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.openImage(uri)
+    }
+    val pickSticker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importSticker(uri)
+    }
+    val pickCube = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importCube(uri)
+    }
+    val launchImagePicker: () -> Unit = {
+        pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+
+    var showOriginal by remember { mutableStateOf(false) }
+    var showSaveDialog by remember { mutableStateOf(false) }
+    var showCloseDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.message) {
+        val message = state.message ?: return@LaunchedEffect
+        val result = snackbarHost.showSnackbar(
+            message = message.text,
+            actionLabel = if (message.savedUri != null) "공유" else null,
+            withDismissAction = message.savedUri == null,
+            duration = SnackbarDuration.Short,
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            message.savedUri?.let { shareImage(context, it) }
+        }
+        vm.consumeMessage(message.id)
+    }
+
+    BackHandler(enabled = state.hasImage) { showCloseDialog = true }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text("UPIK") },
+                navigationIcon = {
+                    if (state.hasImage) {
+                        IconButton(onClick = { showCloseDialog = true }) {
+                            Icon(Icons.Filled.Close, contentDescription = "편집 닫기")
+                        }
+                    }
+                },
+                actions = {
+                    if (state.hasImage) {
+                        HoldToCompareButton(onHoldChange = { showOriginal = it })
+                        IconButton(onClick = launchImagePicker) {
+                            Icon(Icons.Filled.AddPhotoAlternate, contentDescription = "다른 사진 열기")
+                        }
+                        IconButton(onClick = { showSaveDialog = true }, enabled = !state.isSaving) {
+                            Icon(Icons.Filled.Save, contentDescription = "저장")
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
+            )
+        },
+        bottomBar = {
+            if (state.hasImage) ToolBar(selected = state.tool, onSelect = vm::selectTool)
+        },
+        snackbarHost = { SnackbarHost(snackbarHost) },
+    ) { padding ->
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            if (!state.hasImage) {
+                EmptyState(loading = state.isLoading, onPick = launchImagePicker)
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    EditorCanvas(
+                        preview = state.preview,
+                        original = state.previewSource,
+                        showOriginal = showOriginal,
+                        stickers = state.stickers,
+                        selectedStickerId = state.selectedStickerId,
+                        stickerEditing = state.tool == EditorTool.STICKER,
+                        onSelectSticker = vm::selectSticker,
+                        onTransformSticker = vm::transformSticker,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    )
+                    ToolPanel(
+                        state = state,
+                        vm = vm,
+                        onImportSticker = { pickSticker.launch(arrayOf("image/png", "image/webp")) },
+                        onImportCube = { pickCube.launch(arrayOf("*/*")) },
+                    )
+                }
+            }
+            if (state.isSaving || (state.isLoading && state.hasImage)) {
+                BusyOverlay(if (state.isSaving) "저장 중…" else "불러오는 중…")
+            }
+        }
+    }
+
+    if (showSaveDialog) {
+        SaveDialog(
+            outputSize = state.outputSize,
+            format = state.exportFormat,
+            quality = state.exportQuality,
+            onOptionsChange = vm::setExportOptions,
+            onDismiss = { showSaveDialog = false },
+            onConfirm = {
+                showSaveDialog = false
+                vm.save()
+            },
+        )
+    }
+
+    if (showCloseDialog) {
+        AlertDialog(
+            onDismissRequest = { showCloseDialog = false },
+            title = { Text("편집을 닫을까요?") },
+            text = { Text("저장하지 않은 편집 내용은 사라져요.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showCloseDialog = false
+                    vm.closeImage()
+                }) { Text("닫기") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCloseDialog = false }) { Text("취소") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ToolBar(selected: EditorTool, onSelect: (EditorTool) -> Unit) {
+    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+        EditorTool.entries.forEach { tool ->
+            NavigationBarItem(
+                selected = tool == selected,
+                onClick = { onSelect(tool) },
+                icon = { Icon(tool.icon, contentDescription = null) },
+                label = { Text(tool.label) },
+            )
+        }
+    }
+}
+
+private val EditorTool.label: String
+    get() = when (this) {
+        EditorTool.FILTER -> "필터"
+        EditorTool.ADJUST -> "조정"
+        EditorTool.STICKER -> "스티커"
+        EditorTool.RESIZE -> "크기"
+    }
+
+private val EditorTool.icon: ImageVector
+    get() = when (this) {
+        EditorTool.FILTER -> Icons.Filled.PhotoFilter
+        EditorTool.ADJUST -> Icons.Filled.Tune
+        EditorTool.STICKER -> Icons.Filled.EmojiEmotions
+        EditorTool.RESIZE -> Icons.Filled.PhotoSizeSelectLarge
+    }
+
+/** Shows the unedited photo while pressed. */
+@Composable
+private fun HoldToCompareButton(onHoldChange: (Boolean) -> Unit) {
+    val currentOnHoldChange by rememberUpdatedState(onHoldChange)
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .pointerInput(Unit) {
+                detectTapGestures(onPress = {
+                    currentOnHoldChange(true)
+                    try {
+                        awaitRelease()
+                    } finally {
+                        currentOnHoldChange(false)
+                    }
+                })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Filled.Compare, contentDescription = "길게 눌러 원본 보기")
+    }
+}
+
+@Composable
+private fun EmptyState(loading: Boolean, onPick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            Icons.Filled.AutoAwesome,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(56.dp),
+        )
+        Spacer(Modifier.height(16.dp))
+        Text("UPIK", style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "필터 · 보정 · 스티커 · 크기 조절",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(32.dp))
+        if (loading) {
+            CircularProgressIndicator()
+        } else {
+            Button(onClick = onPick) {
+                Icon(Icons.Filled.PhotoLibrary, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("사진 선택")
+            }
+        }
+    }
+}
+
+@Composable
+private fun BusyOverlay(text: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.5f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator()
+            Spacer(Modifier.height(12.dp))
+            Text(text, color = Color.White)
+        }
+    }
+}
+
+private fun shareImage(context: Context, uri: Uri) {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "image/*"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(send, "공유"))
+}
