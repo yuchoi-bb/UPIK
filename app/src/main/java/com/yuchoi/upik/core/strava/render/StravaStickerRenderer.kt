@@ -1,0 +1,150 @@
+package com.yuchoi.upik.core.strava.render
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Shader
+import android.graphics.Typeface
+import com.yuchoi.upik.core.strava.GraphMath
+import com.yuchoi.upik.core.strava.LatLng
+import com.yuchoi.upik.core.strava.Series
+import com.yuchoi.upik.core.strava.StickerColor
+import kotlin.math.ceil
+import kotlin.math.max
+
+/**
+ * Draws Strava stickers as transparent bitmaps. They are rendered large (≈1200px wide)
+ * so they stay sharp when scaled up on a full-resolution photo.
+ */
+object StravaStickerRenderer {
+
+    private val LABEL_FACE: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val VALUE_FACE: Typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+    private val CAPTION_FACE: Typeface = Typeface.create("sans-serif", Typeface.BOLD)
+
+    /** Numbers sticker: one column per item, small label above a large value. */
+    fun stats(items: List<Pair<String, String>>, color: StickerColor): Bitmap {
+        require(items.isNotEmpty()) { "no stats" }
+        val label = textPaint(color, 46f, LABEL_FACE, alpha = 215)
+        val value = textPaint(color, 112f, VALUE_FACE, alpha = 255)
+        val pad = 28f
+        val gap = 84f
+        val lm = label.fontMetrics
+        val vm = value.fontMetrics
+        val labelHeight = lm.descent - lm.ascent
+        val valueHeight = vm.descent - vm.ascent
+        val widths = items.map { (l, v) -> max(label.measureText(l), value.measureText(v)) }
+        val width = ceil(widths.sum() + gap * (items.size - 1) + pad * 2).toInt()
+        val height = ceil(pad * 2 + labelHeight + 6f + valueHeight).toInt()
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        var x = pad
+        items.forEachIndexed { i, (l, v) ->
+            canvas.drawText(l, x, pad - lm.ascent, label)
+            canvas.drawText(v, x, pad + labelHeight + 6f - vm.ascent, value)
+            x += widths[i] + gap
+        }
+        return bitmap
+    }
+
+    /** Area graph (elevation / heart rate) with an optional caption above it. */
+    fun graph(
+        series: Series,
+        caption: String?,
+        color: StickerColor,
+        width: Int = 1200,
+        height: Int = 440,
+    ): Bitmap {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val pad = 20f
+        var top = pad
+        if (caption != null) {
+            val paint = textPaint(color, 50f, CAPTION_FACE, alpha = 255)
+            val fm = paint.fontMetrics
+            canvas.drawText(caption, pad, top - fm.ascent, paint)
+            top += (fm.descent - fm.ascent) + 18f
+        }
+        val bottom = height - pad
+        val pts = GraphMath.toPoints(series.xs, series.ys, pad, top, width - 2 * pad, bottom - top)
+        if (pts.size < 4) return bitmap
+
+        val line = Path().apply {
+            moveTo(pts[0], pts[1])
+            var i = 2
+            while (i < pts.size) {
+                lineTo(pts[i], pts[i + 1])
+                i += 2
+            }
+        }
+        val area = Path(line).apply {
+            lineTo(pts[pts.size - 2], bottom)
+            lineTo(pts[0], bottom)
+            close()
+        }
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            shader = LinearGradient(
+                0f, top, 0f, bottom,
+                withAlpha(color.argb, 120), withAlpha(color.argb, 10),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawPath(area, fill)
+        canvas.drawPath(line, strokePaint(color, 8f))
+        return bitmap
+    }
+
+    /** Route outline (north up) with a filled start dot and a ring at the finish. */
+    fun route(points: List<LatLng>, color: StickerColor, maxSize: Int = 1000): Bitmap {
+        val stroke = 14f
+        val projection = GraphMath.projectRoute(GraphMath.simplify(points, 3000), maxSize, stroke * 2)
+        val c = projection.coords
+        val bitmap = Bitmap.createBitmap(projection.width, projection.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val path = Path().apply {
+            moveTo(c[0], c[1])
+            var i = 2
+            while (i < c.size) {
+                lineTo(c[i], c[i + 1])
+                i += 2
+            }
+        }
+        canvas.drawPath(path, strokePaint(color, stroke))
+        val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            this.color = color.argb
+            applyShadow(this, color)
+        }
+        canvas.drawCircle(c[0], c[1], stroke * 0.95f, dot)
+        val ring = strokePaint(color, stroke * 0.5f)
+        canvas.drawCircle(c[c.size - 2], c[c.size - 1], stroke * 0.95f, ring)
+        return bitmap
+    }
+
+    private fun textPaint(color: StickerColor, size: Float, face: Typeface, alpha: Int) =
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            this.color = withAlpha(color.argb, alpha)
+            textSize = size
+            typeface = face
+            applyShadow(this, color)
+        }
+
+    private fun strokePaint(color: StickerColor, width: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = width
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+        this.color = color.argb
+        applyShadow(this, color)
+    }
+
+    /** A soft shadow keeps white stickers readable on bright photos. */
+    private fun applyShadow(paint: Paint, color: StickerColor) {
+        if ((color.shadowArgb ushr 24) != 0) paint.setShadowLayer(8f, 0f, 2f, color.shadowArgb)
+    }
+
+    private fun withAlpha(argb: Int, alpha: Int): Int = (argb and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)
+}

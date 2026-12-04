@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -79,6 +80,7 @@ fun ToolPanel(
     vm: EditorViewModel,
     onImportSticker: () -> Unit,
     onImportCube: () -> Unit,
+    onStrava: () -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
         Box(Modifier.padding(vertical = 10.dp)) {
@@ -102,6 +104,7 @@ fun ToolPanel(
                     library = state.stickerLibrary,
                     hasSelection = state.selectedSticker != null,
                     onImport = onImportSticker,
+                    onStrava = onStrava,
                     onAdd = vm::addSticker,
                     onDeleteAsset = vm::deleteStickerAsset,
                     onFlip = vm::flipSelectedSticker,
@@ -255,6 +258,7 @@ private fun StickerPanel(
     library: List<StickerAsset>,
     hasSelection: Boolean,
     onImport: () -> Unit,
+    onStrava: () -> Unit,
     onAdd: (StickerAsset) -> Unit,
     onDeleteAsset: (StickerAsset) -> Unit,
     onFlip: () -> Unit,
@@ -295,6 +299,9 @@ private fun StickerPanel(
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            item(key = "strava") {
+                ActionTile(label = "Strava", icon = Icons.Filled.DirectionsRun, onClick = onStrava)
+            }
             item(key = "import-sticker") {
                 ActionTile(label = "PNG 추가", icon = Icons.Filled.Add, onClick = onImport)
             }

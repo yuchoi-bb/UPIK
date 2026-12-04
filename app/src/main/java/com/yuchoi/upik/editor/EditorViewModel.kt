@@ -17,10 +17,15 @@ import com.yuchoi.upik.core.image.BitmapOps
 import com.yuchoi.upik.core.image.ExportFormat
 import com.yuchoi.upik.core.image.ImageRenderer
 import com.yuchoi.upik.core.resize.ResizeSpec
+import com.yuchoi.upik.core.strava.ActivityMatcher
+import com.yuchoi.upik.core.strava.StickerColor
+import com.yuchoi.upik.core.strava.StravaStickerKind
+import com.yuchoi.upik.core.strava.render.StravaStickerBuilder
 import com.yuchoi.upik.core.update.UpdateMath
 import com.yuchoi.upik.data.LutRepository
 import com.yuchoi.upik.data.StickerAsset
 import com.yuchoi.upik.data.StickerRepository
+import com.yuchoi.upik.data.strava.StravaRepository
 import com.yuchoi.upik.data.update.UpdateRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +44,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val stickerRepo = StickerRepository(application)
     private val lutRepo = LutRepository(application)
     private val updateRepo = UpdateRepository(application, BuildConfig.UPDATE_REPO)
+    private val stravaRepo = StravaRepository(application)
 
     @Volatile
     private var lastUpdateCheck = 0L
@@ -83,6 +89,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         source = loaded.bitmap,
                         originalWidth = loaded.originalWidth,
                         originalHeight = loaded.originalHeight,
+                        captureTime = loaded.captureTime,
                         previewSource = preview,
                         preview = preview,
                         filterThumbs = emptyMap(),
@@ -120,6 +127,181 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 skippedUpdateVersion = null,
             )
         }
+    }
+
+    // ---------------------------------------------------------------- Strava stickers
+
+    fun openStrava() {
+        updateStrava { it.copy(visible = true, stage = StravaStage.LOADING, error = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            when {
+                !stravaRepo.hasCredentials ->
+                    updateStrava { it.copy(stage = StravaStage.SETUP, clientId = stravaRepo.clientId.orEmpty()) }
+                !stravaRepo.isConnected ->
+                    updateStrava { it.copy(stage = StravaStage.LOGIN, clientId = stravaRepo.clientId.orEmpty()) }
+                else -> loadStravaActivities()
+            }
+        }
+    }
+
+    fun closeStrava() = updateStrava { it.copy(visible = false) }
+
+    fun saveStravaCredentials(clientId: String, clientSecret: String) {
+        val id = clientId.trim()
+        val secret = clientSecret.trim()
+        if (id.isEmpty() || !id.all { it.isDigit() }) {
+            updateStrava { it.copy(error = "Client ID는 숫자로 된 값이에요") }
+            return
+        }
+        if (secret.length < 20) {
+            updateStrava { it.copy(error = "Client Secret을 다시 확인해 주세요") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            stravaRepo.saveCredentials(id, secret)
+            updateStrava { it.copy(stage = StravaStage.LOGIN, error = null, clientId = id) }
+        }
+    }
+
+    fun editStravaCredentials() = updateStrava { it.copy(stage = StravaStage.SETUP, error = null) }
+
+    /** URI to open for Strava login, or null (with an error shown) if it cannot be built. */
+    fun stravaAuthorizeUri(): Uri? = try {
+        stravaRepo.authorizeUri()
+    } catch (e: Exception) {
+        updateStrava { it.copy(stage = StravaStage.ERROR, error = e.message, retryStage = StravaStage.SETUP) }
+        null
+    }
+
+    /** Called with the `upik://localhost?...` redirect after the user approves on Strava. */
+    fun handleStravaRedirect(uri: Uri) {
+        updateStrava { it.copy(visible = true, stage = StravaStage.LOADING, error = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                stravaRepo.completeAuthorization(uri)
+                loadStravaActivities()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                updateStrava {
+                    it.copy(stage = StravaStage.ERROR, error = errorText("Strava 로그인 실패", t), retryStage = StravaStage.LOGIN)
+                }
+            }
+        }
+    }
+
+    fun retryStrava() {
+        when (_state.value.strava.retryStage) {
+            StravaStage.SETUP -> updateStrava { it.copy(stage = StravaStage.SETUP, error = null) }
+            StravaStage.LOGIN -> updateStrava { it.copy(stage = StravaStage.LOGIN, error = null) }
+            else -> {
+                updateStrava { it.copy(stage = StravaStage.LOADING, error = null) }
+                viewModelScope.launch(Dispatchers.IO) { loadStravaActivities() }
+            }
+        }
+    }
+
+    fun selectStravaActivity(id: Long) = updateStrava { it.copy(selectedId = id) }
+
+    fun toggleStravaSticker(kind: StravaStickerKind) = updateStrava { it.copy(options = it.options.toggled(kind)) }
+
+    fun setStravaColor(color: StickerColor) = updateStrava { it.copy(options = it.options.copy(color = color)) }
+
+    fun disconnectStrava() {
+        viewModelScope.launch(Dispatchers.IO) {
+            stravaRepo.disconnect()
+            updateStrava { it.copy(stage = StravaStage.LOGIN, activities = emptyList(), error = null) }
+        }
+    }
+
+    /** Fetches the selected activity's streams, renders the chosen stickers and places them. */
+    fun generateStravaStickers() {
+        val s = _state.value
+        if (!s.hasImage) return
+        val activity = s.strava.activities.firstOrNull { it.id == s.strava.selectedId } ?: return
+        val options = s.strava.options
+        if (!options.any) return
+        updateStrava { it.copy(stage = StravaStage.GENERATING, error = null) }
+        viewModelScope.launch {
+            try {
+                val needStreams = options.elevation || options.heartrate || options.route
+                val streams = if (needStreams) withContext(Dispatchers.IO) { stravaRepo.streams(activity.id) } else null
+                val result = withContext(Dispatchers.Default) {
+                    StravaStickerBuilder.build(activity, streams, options)
+                }
+                val skippedNote = if (result.skipped.isEmpty()) {
+                    ""
+                } else {
+                    " (${result.skipped.joinToString { it.label }} 데이터 없음)"
+                }
+                if (result.stickers.isEmpty()) {
+                    updateStrava { it.copy(stage = StravaStage.LIST, error = "만들 수 있는 스티커가 없어요$skippedNote") }
+                    return@launch
+                }
+                val placed = result.stickers.map { (kind, bitmap) ->
+                    PlacedSticker(
+                        id = nextStickerId++,
+                        path = "strava:${activity.id}:${kind.name}",
+                        bitmap = bitmap,
+                        transform = defaultStravaTransform(kind),
+                    )
+                }
+                _state.update { st ->
+                    st.copy(
+                        stickers = st.stickers + placed,
+                        selectedStickerId = placed.last().id,
+                        tool = EditorTool.STICKER,
+                        strava = st.strava.copy(visible = false, stage = StravaStage.LIST),
+                        message = UiMessage("Strava 스티커 ${placed.size}개를 붙였어요$skippedNote"),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: StravaRepository.NotConnectedException) {
+                updateStrava { it.copy(stage = StravaStage.LOGIN, error = e.message) }
+            } catch (t: Throwable) {
+                updateStrava {
+                    it.copy(stage = StravaStage.ERROR, error = errorText("스티커를 만들지 못했어요", t), retryStage = StravaStage.LIST)
+                }
+            }
+        }
+    }
+
+    /** Blocking; call on Dispatchers.IO. */
+    private fun loadStravaActivities() {
+        try {
+            val list = stravaRepo.recentActivities()
+            val suggested = ActivityMatcher.bestMatch(list, _state.value.captureTime)
+            updateStrava {
+                it.copy(
+                    stage = StravaStage.LIST,
+                    activities = list,
+                    suggestedId = suggested?.id,
+                    selectedId = suggested?.id ?: list.firstOrNull()?.id,
+                    error = null,
+                )
+            }
+        } catch (e: StravaRepository.NotConnectedException) {
+            updateStrava { it.copy(stage = StravaStage.LOGIN, error = e.message) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            updateStrava {
+                it.copy(stage = StravaStage.ERROR, error = errorText("기록을 불러오지 못했어요", t), retryStage = StravaStage.LIST)
+            }
+        }
+    }
+
+    private fun updateStrava(transform: (StravaUiState) -> StravaUiState) {
+        _state.update { it.copy(strava = transform(it.strava)) }
+    }
+
+    /** Default spots for a portrait photo: route top-right, graphs mid, numbers at the bottom. */
+    private fun defaultStravaTransform(kind: StravaStickerKind): StickerTransform = when (kind) {
+        StravaStickerKind.ROUTE -> StickerTransform(cx = 0.76f, cy = 0.2f, widthFrac = 0.34f)
+        StravaStickerKind.ELEVATION -> StickerTransform(cx = 0.5f, cy = 0.56f, widthFrac = 0.62f)
+        StravaStickerKind.HEARTRATE -> StickerTransform(cx = 0.5f, cy = 0.73f, widthFrac = 0.62f)
+        StravaStickerKind.STATS -> StickerTransform(cx = 0.5f, cy = 0.88f, widthFrac = 0.86f)
     }
 
     // ---------------------------------------------------------------- app updates

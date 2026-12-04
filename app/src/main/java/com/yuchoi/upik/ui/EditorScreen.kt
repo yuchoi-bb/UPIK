@@ -1,5 +1,6 @@
 package com.yuchoi.upik.ui
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -77,7 +78,11 @@ fun EditorScreen(vm: EditorViewModel) {
     val context = LocalContext.current
     val snackbarHost = remember { SnackbarHostState() }
 
-    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+    // Photos come from the phone's gallery app; the system photo picker is the fallback.
+    val pickFromGallery = rememberLauncherForActivityResult(PickImageFromGallery()) { uri ->
+        if (uri != null) vm.openImage(uri)
+    }
+    val pickWithPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.openImage(uri)
     }
     val pickSticker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -86,8 +91,24 @@ fun EditorScreen(vm: EditorViewModel) {
     val pickCube = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importCube(uri)
     }
+    val launchPhotoPicker: () -> Unit = {
+        pickWithPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
     val launchImagePicker: () -> Unit = {
-        pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        try {
+            pickFromGallery.launch(Unit)
+        } catch (e: ActivityNotFoundException) {
+            launchPhotoPicker()
+        }
+    }
+    val launchStravaLogin: () -> Unit = {
+        vm.stravaAuthorizeUri()?.let { uri ->
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+            } catch (e: ActivityNotFoundException) {
+                // Neither the Strava app nor a browser is available.
+            }
+        }
     }
 
     var showOriginal by remember { mutableStateOf(false) }
@@ -149,7 +170,7 @@ fun EditorScreen(vm: EditorViewModel) {
                 .padding(padding),
         ) {
             if (!state.hasImage) {
-                EmptyState(loading = state.isLoading, onPick = launchImagePicker)
+                EmptyState(loading = state.isLoading, onPick = launchImagePicker, onPickAlternative = launchPhotoPicker)
             } else {
                 Column(Modifier.fillMaxSize()) {
                     EditorCanvas(
@@ -170,6 +191,7 @@ fun EditorScreen(vm: EditorViewModel) {
                         vm = vm,
                         onImportSticker = { pickSticker.launch(arrayOf("image/png", "image/webp")) },
                         onImportCube = { pickCube.launch(arrayOf("*/*")) },
+                        onStrava = vm::openStrava,
                     )
                 }
             }
@@ -190,6 +212,22 @@ fun EditorScreen(vm: EditorViewModel) {
                 showSaveDialog = false
                 vm.save()
             },
+        )
+    }
+
+    if (state.strava.visible) {
+        StravaDialog(
+            state = state.strava,
+            onDismiss = vm::closeStrava,
+            onSaveCredentials = vm::saveStravaCredentials,
+            onEditCredentials = vm::editStravaCredentials,
+            onLogin = launchStravaLogin,
+            onRetry = vm::retryStrava,
+            onSelect = vm::selectStravaActivity,
+            onToggle = vm::toggleStravaSticker,
+            onColor = vm::setStravaColor,
+            onGenerate = vm::generateStravaStickers,
+            onDisconnect = vm::disconnectStrava,
         )
     }
 
@@ -277,7 +315,7 @@ private fun HoldToCompareButton(onHoldChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun EmptyState(loading: Boolean, onPick: () -> Unit) {
+private fun EmptyState(loading: Boolean, onPick: () -> Unit, onPickAlternative: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -307,8 +345,9 @@ private fun EmptyState(loading: Boolean, onPick: () -> Unit) {
             Button(onClick = onPick) {
                 Icon(Icons.Filled.PhotoLibrary, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("사진 선택")
+                Text("갤러리에서 선택")
             }
+            TextButton(onClick = onPickAlternative) { Text("포토 피커에서 선택") }
         }
         Spacer(Modifier.height(24.dp))
         Text(

@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -15,6 +16,8 @@ import com.yuchoi.upik.core.resize.ResizeMath
 import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import kotlin.math.max
@@ -35,6 +38,8 @@ data class LoadedImage(
     /** Size of the original file (in display orientation), before any downsampling. */
     val originalWidth: Int,
     val originalHeight: Int,
+    /** EXIF DateTimeOriginal (camera local time), if present. */
+    val captureTime: LocalDateTime? = null,
 )
 
 object BitmapIO {
@@ -67,7 +72,23 @@ object BitmapIO {
             bitmap = bitmap,
             originalWidth = if (swap) srcH else srcW,
             originalHeight = if (swap) srcW else srcH,
+            captureTime = readCaptureTime(context, uri),
         )
+    }
+
+    private val EXIF_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss")
+
+    /** EXIF capture time (DateTimeOriginal, falling back to DateTime). Null when unavailable. */
+    fun readCaptureTime(context: Context, uri: Uri): LocalDateTime? = try {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val exif = ExifInterface(input)
+            val raw = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+            raw?.trim()?.trimEnd('\u0000')?.takeIf { it.length >= 19 }
+                ?.let { LocalDateTime.parse(it.substring(0, 19), EXIF_TIME) }
+        }
+    } catch (e: Exception) {
+        null
     }
 
     /** Decodes an image (PNG/WebP with transparency) to use as a sticker. */

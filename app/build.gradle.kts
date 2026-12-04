@@ -44,8 +44,10 @@ android {
 
     buildTypes {
         release {
-            // Personal sideload build: optimized (non-debuggable).
-            isMinifyEnabled = false
+            // Personal sideload build: optimized (non-debuggable). R8 shrinking removes unused
+            // code (mostly the Material icon set) so each update download stays small.
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = if (stableSigned) {
                 signingConfigs.getByName("upik")
             } else {

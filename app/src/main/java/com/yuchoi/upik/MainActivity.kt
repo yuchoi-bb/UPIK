@@ -12,6 +12,7 @@ import androidx.activity.viewModels
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.yuchoi.upik.data.strava.StravaRepository
 import com.yuchoi.upik.editor.EditorViewModel
 import com.yuchoi.upik.ui.EditorScreen
 import com.yuchoi.upik.ui.theme.UpikTheme
@@ -45,13 +46,22 @@ class MainActivity : ComponentActivity() {
         handleIncoming(intent)
     }
 
-    /** Opens a photo shared to UPIK ("공유" / "편집 앱으로 열기" from the gallery). */
+    /**
+     * Handles photos shared to UPIK ("공유" / "편집 앱으로 열기" from the gallery) and the
+     * Strava login redirect (upik://localhost?...).
+     */
     private fun handleIncoming(intent: Intent?) {
-        val uri: Uri? = when (intent?.action) {
-            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-            Intent.ACTION_EDIT -> intent.data
-            else -> null
+        when (intent?.action) {
+            Intent.ACTION_SEND ->
+                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                    ?.let { viewModel.openImage(it) }
+            Intent.ACTION_EDIT -> intent.data?.let { viewModel.openImage(it) }
+            Intent.ACTION_VIEW -> {
+                val data = intent.data
+                if (data != null && data.scheme == StravaRepository.REDIRECT_SCHEME) {
+                    viewModel.handleStravaRedirect(data)
+                }
+            }
         }
-        if (uri != null) viewModel.openImage(uri)
     }
 }

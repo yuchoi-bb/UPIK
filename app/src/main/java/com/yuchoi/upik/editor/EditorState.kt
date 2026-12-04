@@ -11,8 +11,11 @@ import com.yuchoi.upik.core.image.ExportFormat
 import com.yuchoi.upik.core.resize.PixelSize
 import com.yuchoi.upik.core.resize.ResizeMath
 import com.yuchoi.upik.core.resize.ResizeSpec
+import com.yuchoi.upik.core.strava.StravaActivity
+import com.yuchoi.upik.core.strava.StravaStickerOptions
 import com.yuchoi.upik.core.update.AppUpdate
 import com.yuchoi.upik.data.StickerAsset
+import java.time.LocalDateTime
 
 enum class EditorTool { FILTER, ADJUST, STICKER, RESIZE }
 
@@ -34,6 +37,23 @@ data class UiMessage(
     val id: Long = System.nanoTime(),
 )
 
+enum class StravaStage { SETUP, LOGIN, LOADING, LIST, GENERATING, ERROR }
+
+/** State of the "Strava 기록 스티커" dialog. Activity data lives only in memory. */
+data class StravaUiState(
+    val visible: Boolean = false,
+    val stage: StravaStage = StravaStage.LOADING,
+    val activities: List<StravaActivity> = emptyList(),
+    /** Activity whose time matches the photo's capture time. */
+    val suggestedId: Long? = null,
+    val selectedId: Long? = null,
+    val options: StravaStickerOptions = StravaStickerOptions(),
+    val error: String? = null,
+    /** Where "다시 시도" goes from the error screen. */
+    val retryStage: StravaStage = StravaStage.LIST,
+    val clientId: String = "",
+)
+
 enum class UpdatePhase { AVAILABLE, DOWNLOADING, READY, FAILED }
 
 /** A newer build was found; tracks its download/install progress. */
@@ -51,6 +71,8 @@ data class EditorState(
     val source: Bitmap? = null,
     val originalWidth: Int = 0,
     val originalHeight: Int = 0,
+    /** EXIF capture time of the photo (local time), used to suggest a Strava activity. */
+    val captureTime: LocalDateTime? = null,
     /** Downscaled copy of [source] that the preview is rendered from. */
     val previewSource: Bitmap? = null,
     /** [previewSource] with the current colour settings applied (stickers are drawn live). */
@@ -69,6 +91,7 @@ data class EditorState(
     val tool: EditorTool = EditorTool.FILTER,
     val isSaving: Boolean = false,
     val message: UiMessage? = null,
+    val strava: StravaUiState = StravaUiState(),
     val updatePrompt: UpdatePrompt? = null,
     /** Version the user chose to skip while editing; cleared when the photo is closed. */
     val skippedUpdateVersion: Int? = null,

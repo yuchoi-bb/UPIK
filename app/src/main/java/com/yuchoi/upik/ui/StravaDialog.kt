@@ -1,0 +1,339 @@
+package com.yuchoi.upik.ui
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import com.yuchoi.upik.core.strava.StickerColor
+import com.yuchoi.upik.core.strava.StravaActivity
+import com.yuchoi.upik.core.strava.StravaFormat
+import com.yuchoi.upik.core.strava.StravaStickerKind
+import com.yuchoi.upik.data.strava.StravaRepository
+import com.yuchoi.upik.editor.StravaStage
+import com.yuchoi.upik.editor.StravaUiState
+
+@Composable
+fun StravaDialog(
+    state: StravaUiState,
+    onDismiss: () -> Unit,
+    onSaveCredentials: (clientId: String, clientSecret: String) -> Unit,
+    onEditCredentials: () -> Unit,
+    onLogin: () -> Unit,
+    onRetry: () -> Unit,
+    onSelect: (Long) -> Unit,
+    onToggle: (StravaStickerKind) -> Unit,
+    onColor: (StickerColor) -> Unit,
+    onGenerate: () -> Unit,
+    onDisconnect: () -> Unit,
+) {
+    val busy = state.stage == StravaStage.LOADING || state.stage == StravaStage.GENERATING
+    Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
+        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.padding(20.dp)) {
+                Text("Strava 기록 스티커", style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(12.dp))
+                when (state.stage) {
+                    StravaStage.SETUP -> SetupContent(state, onDismiss, onSaveCredentials)
+                    StravaStage.LOGIN -> LoginContent(state, onDismiss, onLogin, onEditCredentials)
+                    StravaStage.LOADING -> BusyContent("Strava에서 기록을 불러오는 중…")
+                    StravaStage.GENERATING -> BusyContent("스티커를 만드는 중…")
+                    StravaStage.LIST -> ListContent(state, onDismiss, onSelect, onToggle, onColor, onGenerate, onDisconnect)
+                    StravaStage.ERROR -> ErrorContent(state, onDismiss, onRetry)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SetupContent(
+    state: StravaUiState,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit,
+) {
+    val context = LocalContext.current
+    var clientId by rememberSaveable { mutableStateOf(state.clientId) }
+    var clientSecret by rememberSaveable { mutableStateOf("") }
+    Column {
+        Text("처음 한 번만 설정하면 돼요.", style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "1. 아래 버튼으로 Strava API 설정을 열어 앱을 만드세요\n" +
+                "2. Authorization Callback Domain에 localhost 입력\n" +
+                "3. 만든 앱의 Client ID와 Client Secret을 아래에 입력",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = { openUrl(context, StravaRepository.SETTINGS_URL) }) {
+            Text("Strava API 설정 열기")
+        }
+        OutlinedTextField(
+            value = clientId,
+            onValueChange = { value -> clientId = value.filter { it.isDigit() } },
+            label = { Text("Client ID") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = clientSecret,
+            onValueChange = { clientSecret = it.trim() },
+            label = { Text("Client Secret") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            "입력값은 이 폰에만 암호화해서 저장돼요.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        ErrorLine(state.error)
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onDismiss) { Text("닫기") }
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = { onSave(clientId, clientSecret) },
+                enabled = clientId.isNotBlank() && clientSecret.isNotBlank(),
+            ) { Text("저장") }
+        }
+    }
+}
+
+@Composable
+private fun LoginContent(
+    state: StravaUiState,
+    onDismiss: () -> Unit,
+    onLogin: () -> Unit,
+    onEditCredentials: () -> Unit,
+) {
+    Column {
+        Text(
+            "Strava에 로그인해서 '활동 보기' 권한을 허용해 주세요.\n" +
+                "Strava 앱이 있으면 앱에서 바로 승인돼요.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        ErrorLine(state.error)
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onEditCredentials) { Text("API 설정") }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onDismiss) { Text("닫기") }
+            Spacer(Modifier.width(4.dp))
+            Button(onClick = onLogin) { Text("로그인") }
+        }
+    }
+}
+
+@Composable
+private fun BusyContent(text: String) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+        Spacer(Modifier.width(16.dp))
+        Text(text, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun ListContent(
+    state: StravaUiState,
+    onDismiss: () -> Unit,
+    onSelect: (Long) -> Unit,
+    onToggle: (StravaStickerKind) -> Unit,
+    onColor: (StickerColor) -> Unit,
+    onGenerate: () -> Unit,
+    onDisconnect: () -> Unit,
+) {
+    Column {
+        Text("활동", style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.height(4.dp))
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 300.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            if (state.activities.isEmpty()) {
+                Text(
+                    "최근 활동이 없어요",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            }
+            state.activities.forEach { activity ->
+                ActivityRow(
+                    activity = activity,
+                    selected = activity.id == state.selectedId,
+                    suggested = activity.id == state.suggestedId,
+                    onClick = { onSelect(activity.id) },
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("스티커", style = MaterialTheme.typography.labelLarge)
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StravaStickerKind.entries.forEach { kind ->
+                FilterChip(
+                    selected = state.options.isOn(kind),
+                    onClick = { onToggle(kind) },
+                    label = { Text(kind.label) },
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StickerColor.entries.forEach { color ->
+                FilterChip(
+                    selected = state.options.color == color,
+                    onClick = { onColor(color) },
+                    label = { Text(color.label) },
+                )
+            }
+        }
+        ErrorLine(state.error)
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onDisconnect) { Text("로그아웃") }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onDismiss) { Text("닫기") }
+            Spacer(Modifier.width(4.dp))
+            Button(
+                onClick = onGenerate,
+                enabled = state.selectedId != null && state.options.any,
+            ) { Text("만들기") }
+        }
+    }
+}
+
+@Composable
+private fun ActivityRow(activity: StravaActivity, selected: Boolean, suggested: Boolean, onClick: () -> Unit) {
+    val highlight = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(highlight)
+            .clickable(onClick = onClick)
+            .padding(end = 8.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    activity.name.ifBlank { activity.sportType },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (suggested) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "사진 시간",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Text(
+                StravaFormat.listLine(activity),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ErrorContent(state: StravaUiState, onDismiss: () -> Unit, onRetry: () -> Unit) {
+    Column {
+        Text(
+            state.error ?: "문제가 생겼어요",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error,
+        )
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onDismiss) { Text("닫기") }
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = onRetry) { Text("다시 시도") }
+        }
+    }
+}
+
+@Composable
+private fun ErrorLine(error: String?) {
+    if (error != null) {
+        Text(
+            error,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+    }
+}
+
+private fun openUrl(context: Context, url: String) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (e: ActivityNotFoundException) {
+        // No browser available.
+    }
+}

@@ -1,0 +1,175 @@
+package com.yuchoi.upik.data.strava
+
+import com.yuchoi.upik.core.strava.ActivityStreams
+import com.yuchoi.upik.core.strava.LatLng
+import com.yuchoi.upik.core.strava.StravaActivity
+import com.yuchoi.upik.core.strava.TokenSet
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.time.LocalDateTime
+
+class StravaHttpException(val code: Int, message: String) : IOException(message)
+
+/**
+ * Minimal Strava API v3 client (blocking; call from Dispatchers.IO).
+ * Tokens are always sent in the Authorization header.
+ */
+object StravaApi {
+
+    /** Strava plans a new host (api-v3.strava.com) from 2027; keep it in one place. */
+    private const val API_BASE = "https://www.strava.com/api/v3"
+    private const val TOKEN_URL = "https://www.strava.com/oauth/token"
+
+    fun exchangeCode(clientId: String, clientSecret: String, code: String): TokenSet =
+        parseToken(
+            postForm(
+                TOKEN_URL,
+                mapOf(
+                    "client_id" to clientId,
+                    "client_secret" to clientSecret,
+                    "code" to code,
+                    "grant_type" to "authorization_code",
+                ),
+            ),
+        )
+
+    fun refresh(clientId: String, clientSecret: String, refreshToken: String): TokenSet =
+        parseToken(
+            postForm(
+                TOKEN_URL,
+                mapOf(
+                    "client_id" to clientId,
+                    "client_secret" to clientSecret,
+                    "refresh_token" to refreshToken,
+                    "grant_type" to "refresh_token",
+                ),
+            ),
+        )
+
+    fun activities(accessToken: String, perPage: Int = 30): List<StravaActivity> =
+        parseActivities(get("$API_BASE/athlete/activities?per_page=$perPage", accessToken))
+
+    fun streams(accessToken: String, activityId: Long): ActivityStreams {
+        val url = "$API_BASE/activities/$activityId/streams" +
+            "?keys=time,distance,altitude,heartrate,latlng&key_by_type=true"
+        return try {
+            parseStreams(get(url, accessToken))
+        } catch (e: StravaHttpException) {
+            // Manual activities have no streams.
+            if (e.code == HttpURLConnection.HTTP_NOT_FOUND) ActivityStreams() else throw e
+        }
+    }
+
+    private fun get(url: String, accessToken: String): String {
+        val conn = open(url).apply {
+            setRequestProperty("Authorization", "Bearer $accessToken")
+        }
+        return execute(conn)
+    }
+
+    private fun postForm(url: String, form: Map<String, String>): String {
+        val body = form.entries.joinToString("&") { (k, v) ->
+            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+        }.toByteArray(Charsets.UTF_8)
+        val conn = open(url).apply {
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            setFixedLengthStreamingMode(body.size)
+        }
+        try {
+            conn.outputStream.use { it.write(body) }
+        } catch (e: IOException) {
+            conn.disconnect()
+            throw e
+        }
+        return execute(conn)
+    }
+
+    private fun execute(conn: HttpURLConnection): String {
+        try {
+            val code = conn.responseCode
+            if (code in 200..299) return conn.inputStream.bufferedReader().use { it.readText() }
+            val message = when (code) {
+                401 -> "Strava 인증이 만료됐어요. 다시 로그인해 주세요"
+                403 -> "Strava 접근이 거부됐어요 (API 앱 설정·구독·권한을 확인해 주세요)"
+                429 -> "Strava 요청 한도를 넘었어요. 15분 뒤에 다시 시도해 주세요"
+                else -> "Strava 오류 (HTTP $code)"
+            }
+            throw StravaHttpException(code, message)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun open(url: String): HttpURLConnection =
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 20_000
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "UPIK-Android")
+        }
+}
+
+// ---------------------------------------------------------------- JSON parsing
+
+internal fun parseToken(json: String): TokenSet {
+    val o = JSONObject(json)
+    val access = o.optString("access_token")
+    val refresh = o.optString("refresh_token")
+    if (access.isBlank() || refresh.isBlank()) throw IOException("Strava 토큰 응답이 올바르지 않아요")
+    return TokenSet(access, refresh, o.optLong("expires_at"))
+}
+
+internal fun parseActivities(json: String): List<StravaActivity> {
+    val array = JSONArray(json)
+    return List(array.length()) { i -> parseActivity(array.getJSONObject(i)) }
+}
+
+private fun parseActivity(o: JSONObject): StravaActivity {
+    val map = o.optJSONObject("map")
+    val polyline = if (map == null || map.isNull("summary_polyline")) null else map.optString("summary_polyline")
+    return StravaActivity(
+        id = o.getLong("id"),
+        name = o.optString("name"),
+        sportType = o.optString("sport_type").ifBlank { o.optString("type") },
+        startLocal = parseLocalTime(o.optString("start_date_local")),
+        distanceMeters = o.optDouble("distance", 0.0),
+        movingTimeSec = o.optInt("moving_time"),
+        elapsedTimeSec = o.optInt("elapsed_time"),
+        elevationGainMeters = o.optDouble("total_elevation_gain", 0.0),
+        averageHeartrate = o.optDouble("average_heartrate").takeUnless { it.isNaN() },
+        maxHeartrate = o.optDouble("max_heartrate").takeUnless { it.isNaN() },
+        hasHeartrate = o.optBoolean("has_heartrate"),
+        summaryPolyline = polyline?.takeIf { it.isNotBlank() },
+    )
+}
+
+/** `start_date_local` is local time even though it ends with "Z". */
+private fun parseLocalTime(value: String): LocalDateTime? =
+    if (value.length < 19) null else runCatching { LocalDateTime.parse(value.substring(0, 19)) }.getOrNull()
+
+internal fun parseStreams(json: String): ActivityStreams {
+    val o = JSONObject(json)
+    fun data(key: String): JSONArray? = o.optJSONObject(key)?.optJSONArray("data")
+    fun doubles(key: String): DoubleArray? = data(key)?.let { a -> DoubleArray(a.length()) { a.optDouble(it, 0.0) } }
+    val time = data("time")?.let { a -> IntArray(a.length()) { a.optInt(it) } }
+    val heartrate = data("heartrate")?.let { a -> IntArray(a.length()) { a.optInt(it) } }
+    val latlng = data("latlng")?.let { a ->
+        List(a.length()) { i ->
+            val pair = a.optJSONArray(i)
+            LatLng(pair?.optDouble(0, 0.0) ?: 0.0, pair?.optDouble(1, 0.0) ?: 0.0)
+        }.filter { it.lat != 0.0 || it.lng != 0.0 }
+    }
+    return ActivityStreams(
+        distance = doubles("distance"),
+        time = time,
+        altitude = doubles("altitude"),
+        heartrate = heartrate,
+        latlng = latlng,
+    )
+}
