@@ -11,6 +11,7 @@ import com.yuchoi.upik.core.strava.GraphMath
 import com.yuchoi.upik.core.strava.LatLng
 import com.yuchoi.upik.core.strava.Series
 import com.yuchoi.upik.core.strava.StickerColor
+import com.yuchoi.upik.core.strava.StravaOrange
 import kotlin.math.ceil
 import kotlin.math.max
 
@@ -97,8 +98,11 @@ object StravaStickerRenderer {
         return bitmap
     }
 
-    /** Route outline (north up) with a filled start dot and a ring at the finish. */
-    fun route(points: List<LatLng>, color: StickerColor, maxSize: Int = 1000): Bitmap {
+    /**
+     * Route outline (north up) in Strava orange, whatever colour the other stickers use,
+     * with a filled start dot and a ring at the finish.
+     */
+    fun route(points: List<LatLng>, maxSize: Int = 1000): Bitmap {
         val stroke = 14f
         val projection = GraphMath.projectRoute(GraphMath.simplify(points, 3000), maxSize, stroke * 2)
         val c = projection.coords
@@ -112,16 +116,24 @@ object StravaStickerRenderer {
                 i += 2
             }
         }
-        canvas.drawPath(path, strokePaint(color, stroke))
+        canvas.drawPath(path, routePaint(stroke))
         val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            this.color = color.argb
-            applyShadow(this, color)
+            color = StravaOrange.ARGB
+            setShadowLayer(8f, 0f, 2f, StravaOrange.SHADOW_ARGB)
         }
         canvas.drawCircle(c[0], c[1], stroke * 0.95f, dot)
-        val ring = strokePaint(color, stroke * 0.5f)
-        canvas.drawCircle(c[c.size - 2], c[c.size - 1], stroke * 0.95f, ring)
+        canvas.drawCircle(c[c.size - 2], c[c.size - 1], stroke * 0.95f, routePaint(stroke * 0.5f))
         return bitmap
+    }
+
+    private fun routePaint(width: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = width
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+        color = StravaOrange.ARGB
+        setShadowLayer(8f, 0f, 2f, StravaOrange.SHADOW_ARGB)
     }
 
     private fun textPaint(color: StickerColor, size: Float, face: Typeface, alpha: Int) =

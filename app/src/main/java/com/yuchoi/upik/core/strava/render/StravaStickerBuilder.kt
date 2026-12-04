@@ -29,7 +29,7 @@ object StravaStickerBuilder {
         if (options.route) {
             val points = GraphMath.routePoints(streams, activity.summaryPolyline)
             if (points != null) {
-                made += StravaStickerKind.ROUTE to StravaStickerRenderer.route(points, color)
+                made += StravaStickerKind.ROUTE to StravaStickerRenderer.route(points)
             } else {
                 skipped += StravaStickerKind.ROUTE
             }

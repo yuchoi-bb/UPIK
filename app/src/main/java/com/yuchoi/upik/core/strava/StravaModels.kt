@@ -39,9 +39,16 @@ data class TokenSet(
     val expiresAtEpochSec: Long,
 )
 
+/** Colour of the numbers and graph stickers. The route always uses [StravaOrange]. */
 enum class StickerColor(val label: String, val argb: Int, val shadowArgb: Int) {
     WHITE("흰색", 0xFFFFFFFF.toInt(), 0x73000000),
     BLACK("검정", 0xFF111111.toInt(), 0),
+}
+
+/** Strava orange (#FC5200, Strava API brand guidelines): the route keeps its signature colour. */
+object StravaOrange {
+    val ARGB: Int = 0xFFFC5200.toInt()
+    const val SHADOW_ARGB: Int = 0x59000000
 }
 
 enum class StravaStickerKind(val label: String) {
