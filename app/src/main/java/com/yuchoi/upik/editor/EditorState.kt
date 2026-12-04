@@ -118,7 +118,13 @@ data class EditorState(
     val hasImage: Boolean get() = source != null
 
     val showUpdatePrompt: Boolean
-        get() = updatePrompt != null && updatePrompt.update.versionCode != skippedUpdateVersion
+        get() {
+            val prompt = updatePrompt ?: return false
+            if (prompt.update.versionCode == skippedUpdateVersion) return false
+            // While a photo is being edited the download runs quietly; ask only once it is ready.
+            if (hasImage && prompt.phase == UpdatePhase.DOWNLOADING) return false
+            return true
+        }
 
     /** Size of the (cropped) image before resizing. */
     val baseSize: PixelSize?

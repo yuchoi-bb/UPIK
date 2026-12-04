@@ -379,7 +379,8 @@ private fun EmptyState(
         }
         Spacer(Modifier.height(24.dp))
         Text(
-            "v${BuildConfig.VERSION_NAME}" + if (BuildConfig.STABLE_SIGNED) "" else " · 임시 서명",
+            "v${BuildConfig.VERSION_NAME}" +
+                if (BuildConfig.STABLE_SIGNED) " · 자동 업데이트" else " · 임시 서명 (자동 업데이트 안 됨)",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

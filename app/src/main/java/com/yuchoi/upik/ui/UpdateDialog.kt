@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -48,6 +49,14 @@ fun UpdateDialog(
     val busy = prompt.phase == UpdatePhase.DOWNLOADING
     val dismissible = failed || (canSkip && !busy)
 
+    // Downloaded and not editing: open the system installer straight away (once per file).
+    val apkPath = prompt.apkPath
+    if (prompt.phase == UpdatePhase.READY && apkPath != null && !editing && stableSigned) {
+        LaunchedEffect(apkPath) {
+            if (context.packageManager.canRequestPackageInstalls()) installApk(context, apkPath)
+        }
+    }
+
     AlertDialog(
         onDismissRequest = {
             when {
@@ -75,7 +84,7 @@ fun UpdateDialog(
                             "편집 중인 사진이 있어요. 지금 업데이트하면 저장하지 않은 편집 내용이 사라져요.",
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        else -> Text("업데이트를 설치해 주세요.", style = MaterialTheme.typography.bodySmall)
+                        else -> Text("새 버전을 받는 중이에요.", style = MaterialTheme.typography.bodySmall)
                     }
                     UpdatePhase.DOWNLOADING -> {
                         Text("다운로드 중… ${(prompt.progress * 100).roundToInt()}%")
@@ -86,7 +95,12 @@ fun UpdateDialog(
                         )
                     }
                     UpdatePhase.READY -> Text(
-                        "다운로드 완료. '설치'를 누르세요.\n처음 한 번은 'UPIK의 앱 설치 허용'을 켜야 해요.",
+                        if (editing) {
+                            "새 버전을 받아 두었어요. 지금 설치하면 저장하지 않은 편집 내용이 사라져요."
+                        } else {
+                            "다운로드 완료. 설치 화면에서 '설치'를 누르세요.\n" +
+                                "처음 한 번은 'UPIK의 앱 설치 허용'을 켜야 해요."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                     )
                     UpdatePhase.FAILED -> Text(

@@ -360,6 +360,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         s.copy(updatePrompt = UpdatePrompt(update))
                     }
                 }
+                // Stable builds download the new version right away; the installer opens when
+                // it is ready. Preview builds (temporary key) cannot update in place.
+                if (BuildConfig.STABLE_SIGNED && _state.value.updatePrompt?.phase == UpdatePhase.AVAILABLE) {
+                    startUpdateDownload()
+                }
             }
         }
     }
