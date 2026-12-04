@@ -20,7 +20,7 @@ import com.yuchoi.upik.core.update.AppUpdate
 import com.yuchoi.upik.data.StickerAsset
 import java.time.LocalDateTime
 
-enum class EditorTool { FILTER, ADJUST, STICKER, CROP, RESIZE }
+enum class EditorTool { FILTER, ADJUST, UPSCALE, STICKER, CROP, RESIZE }
 
 /** A sticker placed on the current photo. */
 data class PlacedSticker(
@@ -38,6 +38,16 @@ data class UiMessage(
     val text: String,
     val savedUri: Uri? = null,
     val id: Long = System.nanoTime(),
+)
+
+/** Progress of the AI upscale (화질 개선). */
+data class UpscaleUiState(
+    val running: Boolean = false,
+    val progress: Float = 0f,
+    val factor: Int = 0,
+    val error: String? = null,
+    /** Total factor applied so far (e.g. 4 after ×4), null when not upscaled. */
+    val appliedFactor: Int? = null,
 )
 
 enum class StravaStage { SETUP, LOGIN, LOADING, LIST, GENERATING, ERROR }
@@ -98,6 +108,7 @@ data class EditorState(
     val isSaving: Boolean = false,
     val message: UiMessage? = null,
     val strava: StravaUiState = StravaUiState(),
+    val upscale: UpscaleUiState = UpscaleUiState(),
     val updatePrompt: UpdatePrompt? = null,
     /** Version the user chose to skip while editing; cleared when the photo is closed. */
     val skippedUpdateVersion: Int? = null,

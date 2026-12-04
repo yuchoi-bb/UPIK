@@ -27,6 +27,11 @@ android {
         versionCode = upikVersionCode
         versionName = upikVersionName
 
+        // Galaxy phones are arm64; shipping one ABI keeps ONNX Runtime's native library small.
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+
         buildConfigField("String", "UPDATE_REPO", "\"yuchoi-bb/UPIK\"")
         buildConfigField("boolean", "STABLE_SIGNED", stableSigned.toString())
     }
@@ -78,6 +83,10 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        jniLibs {
+            // Compress native libraries in the APK: smaller update downloads.
+            useLegacyPackaging = true
+        }
     }
 }
 
@@ -88,6 +97,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.onnxruntime.android)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

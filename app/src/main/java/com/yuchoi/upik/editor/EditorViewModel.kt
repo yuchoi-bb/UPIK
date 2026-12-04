@@ -24,6 +24,7 @@ import com.yuchoi.upik.core.strava.StickerColor
 import com.yuchoi.upik.core.strava.StravaStickerKind
 import com.yuchoi.upik.core.strava.render.StravaStickerBuilder
 import com.yuchoi.upik.core.update.UpdateMath
+import com.yuchoi.upik.core.upscale.OnnxUpscaler
 import com.yuchoi.upik.data.LutRepository
 import com.yuchoi.upik.data.StickerAsset
 import com.yuchoi.upik.data.StickerRepository
@@ -62,6 +63,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var thumbBase: Bitmap? = null
     private var nextStickerId = 1L
 
+    private var upscaler: OnnxUpscaler? = null
+    private var upscaleJob: Job? = null
+    /** Source before the first upscale, for "되돌리기". */
+    private var preUpscaleSource: Bitmap? = null
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             val custom = runCatching { lutRepo.list() }.getOrDefault(emptyList())
@@ -75,6 +81,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun openImage(uri: Uri) {
         previewJob?.cancel()
         thumbsJob?.cancel()
+        upscaleJob?.cancel()
+        preUpscaleSource = null
         _state.update { it.copy(isLoading = true) }
         viewModelScope.launch {
             try {
@@ -103,6 +111,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         resize = ResizeSpec.Original,
                         cropAspect = CropAspect.ORIGINAL,
                         crop = null,
+                        upscale = UpscaleUiState(),
                         tool = EditorTool.FILTER,
                     )
                 }
@@ -118,6 +127,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun closeImage() {
         previewJob?.cancel()
         thumbsJob?.cancel()
+        upscaleJob?.cancel()
+        preUpscaleSource = null
         thumbBase = null
         _state.update {
             it.copy(
@@ -127,6 +138,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 filterThumbs = emptyMap(),
                 stickers = emptyList(),
                 selectedStickerId = null,
+                upscale = UpscaleUiState(),
                 // A skipped update is offered again once editing is finished.
                 skippedUpdateVersion = null,
             )
@@ -560,6 +572,78 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // ---------------------------------------------------------------- AI upscale
+
+    /** Upscales the photo ×[factor] on the device. Filters, stickers and crop are kept. */
+    fun startUpscale(factor: Int) {
+        val s = _state.value
+        val source = s.source ?: return
+        if (s.upscale.running) return
+        updateUpscale { it.copy(running = true, progress = 0f, factor = factor, error = null) }
+        upscaleJob = viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.Default) {
+                    val engine = upscaler ?: OnnxUpscaler(getApplication<Application>()).also { upscaler = it }
+                    engine.upscale(source, factor) { p -> updateUpscale { it.copy(progress = p) } }
+                }
+                val preview = withContext(Dispatchers.Default) {
+                    BitmapOps.downscaleToLongEdge(result, BitmapIO.PREVIEW_EDGE)
+                }
+                thumbBase = withContext(Dispatchers.Default) { BitmapOps.downscaleToLongEdge(preview, THUMB_EDGE) }
+                if (preUpscaleSource == null) preUpscaleSource = source
+                _state.update {
+                    it.copy(
+                        source = result,
+                        previewSource = preview,
+                        preview = preview,
+                        filterThumbs = emptyMap(),
+                        upscale = UpscaleUiState(appliedFactor = (it.upscale.appliedFactor ?: 1) * factor),
+                        message = UiMessage("화질 개선 완료 · ${result.width} × ${result.height}"),
+                    )
+                }
+                requestPreview()
+                buildThumbnails(_state.value.filters)
+            } catch (e: CancellationException) {
+                updateUpscale { it.copy(running = false, progress = 0f) }
+                throw e
+            } catch (t: Throwable) {
+                updateUpscale { it.copy(running = false, error = errorText("화질 개선에 실패했어요", t)) }
+            }
+        }
+    }
+
+    fun cancelUpscale() {
+        upscaleJob?.cancel()
+    }
+
+    /** Restores the photo from before the first upscale. */
+    fun undoUpscale() {
+        val original = preUpscaleSource ?: return
+        if (_state.value.upscale.running) return
+        preUpscaleSource = null
+        viewModelScope.launch {
+            val preview = withContext(Dispatchers.Default) {
+                BitmapOps.downscaleToLongEdge(original, BitmapIO.PREVIEW_EDGE)
+            }
+            thumbBase = withContext(Dispatchers.Default) { BitmapOps.downscaleToLongEdge(preview, THUMB_EDGE) }
+            _state.update {
+                it.copy(
+                    source = original,
+                    previewSource = preview,
+                    preview = preview,
+                    filterThumbs = emptyMap(),
+                    upscale = UpscaleUiState(),
+                )
+            }
+            requestPreview()
+            buildThumbnails(_state.value.filters)
+        }
+    }
+
+    private fun updateUpscale(transform: (UpscaleUiState) -> UpscaleUiState) {
+        _state.update { it.copy(upscale = transform(it.upscale)) }
+    }
+
     // ---------------------------------------------------------------- crop
 
     /**
@@ -611,7 +695,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun save() {
         val s = _state.value
         val source = s.source ?: return
-        if (s.isSaving) return
+        if (s.isSaving || s.upscale.running) return
         _state.update { it.copy(isSaving = true) }
         viewModelScope.launch {
             try {
@@ -683,6 +767,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private fun errorText(prefix: String, t: Throwable): String = when (t) {
         is OutOfMemoryError -> "$prefix: 메모리가 부족해요"
         else -> "$prefix: ${t.message ?: t.javaClass.simpleName}"
+    }
+
+    override fun onCleared() {
+        upscaler?.close()
+        upscaler = null
+        super.onCleared()
     }
 
     private companion object {

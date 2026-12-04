@@ -34,7 +34,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -63,14 +65,17 @@ import com.yuchoi.upik.core.color.Adjustments
 import com.yuchoi.upik.core.color.FilterItem
 import com.yuchoi.upik.core.color.FilterPresets
 import com.yuchoi.upik.core.crop.CropAspect
+import com.yuchoi.upik.core.image.BitmapIO
 import com.yuchoi.upik.core.image.ExportFormat
 import com.yuchoi.upik.core.resize.PixelSize
 import com.yuchoi.upik.core.resize.ResizeMath
 import com.yuchoi.upik.core.resize.ResizeSpec
+import com.yuchoi.upik.core.upscale.UpscaleMath
 import com.yuchoi.upik.data.StickerAsset
 import com.yuchoi.upik.editor.EditorState
 import com.yuchoi.upik.editor.EditorTool
 import com.yuchoi.upik.editor.EditorViewModel
+import com.yuchoi.upik.editor.UpscaleUiState
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -112,6 +117,19 @@ fun ToolPanel(
                     onDeleteSelected = vm::deleteSelectedSticker,
                     onDone = { vm.selectSticker(null) },
                 )
+                EditorTool.UPSCALE -> {
+                    val source = state.source
+                    if (source != null) {
+                        UpscalePanel(
+                            width = source.width,
+                            height = source.height,
+                            state = state.upscale,
+                            onStart = vm::startUpscale,
+                            onCancel = vm::cancelUpscale,
+                            onUndo = vm::undoUpscale,
+                        )
+                    }
+                }
                 EditorTool.CROP -> CropPanel(
                     aspect = state.cropAspect,
                     outputSize = state.outputSize,
@@ -338,6 +356,79 @@ private fun StickerPanel(
 }
 
 // ------------------------------------------------------------------ resize
+
+// ------------------------------------------------------------------ AI upscale
+
+@Composable
+private fun UpscalePanel(
+    width: Int,
+    height: Int,
+    state: UpscaleUiState,
+    onStart: (Int) -> Unit,
+    onCancel: () -> Unit,
+    onUndo: () -> Unit,
+) {
+    val choices = UpscaleMath.choices(width, height, BitmapIO.MAX_EDIT_EDGE)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        if (state.running) {
+            Text(
+                "AI 화질 개선 중… ${(state.progress * 100).roundToInt()}%",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "폰 안에서 처리해요. 사진 크기에 따라 1~3분 걸릴 수 있어요.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onCancel) { Text("취소") }
+            }
+            return@Column
+        }
+        Text(
+            "흐리거나 작은 사진을 AI로 선명하게 키워요 · 지금 $width × $height",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        if (choices.isEmpty()) {
+            Text(
+                "이미 충분히 큰 사진이에요 (최대 ${BitmapIO.MAX_EDIT_EDGE}px). 작은 사진에서 효과가 커요.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                choices.forEach { c ->
+                    Button(onClick = { onStart(c.factor) }) {
+                        Text("×${c.factor}  ${c.outWidth}×${c.outHeight}")
+                    }
+                }
+            }
+        }
+        if (state.appliedFactor != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "×${state.appliedFactor} 적용됨",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onUndo) { Text("되돌리기") }
+            }
+        }
+        state.error?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
 
 // ------------------------------------------------------------------ crop
 

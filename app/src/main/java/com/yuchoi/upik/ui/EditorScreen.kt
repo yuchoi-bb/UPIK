@@ -12,6 +12,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,12 +21,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Crop
@@ -115,6 +119,7 @@ fun EditorScreen(vm: EditorViewModel) {
     var showOriginal by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var showCloseDialog by remember { mutableStateOf(false) }
+    var showLicenses by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.message) {
         val message = state.message ?: return@LaunchedEffect
@@ -150,7 +155,10 @@ fun EditorScreen(vm: EditorViewModel) {
                         IconButton(onClick = launchImagePicker) {
                             Icon(Icons.Filled.AddPhotoAlternate, contentDescription = "다른 사진 열기")
                         }
-                        IconButton(onClick = { showSaveDialog = true }, enabled = !state.isSaving) {
+                        IconButton(
+                            onClick = { showSaveDialog = true },
+                            enabled = !state.isSaving && !state.upscale.running,
+                        ) {
                             Icon(Icons.Filled.Save, contentDescription = "저장")
                         }
                     }
@@ -171,7 +179,12 @@ fun EditorScreen(vm: EditorViewModel) {
                 .padding(padding),
         ) {
             if (!state.hasImage) {
-                EmptyState(loading = state.isLoading, onPick = launchImagePicker, onPickAlternative = launchPhotoPicker)
+                EmptyState(
+                    loading = state.isLoading,
+                    onPick = launchImagePicker,
+                    onPickAlternative = launchPhotoPicker,
+                    onLicenses = { showLicenses = true },
+                )
             } else {
                 Column(Modifier.fillMaxSize()) {
                     EditorCanvas(
@@ -247,6 +260,8 @@ fun EditorScreen(vm: EditorViewModel) {
         )
     }
 
+    if (showLicenses) LicensesDialog(onDismiss = { showLicenses = false })
+
     if (showCloseDialog) {
         AlertDialog(
             onDismissRequest = { showCloseDialog = false },
@@ -283,6 +298,7 @@ private val EditorTool.label: String
     get() = when (this) {
         EditorTool.FILTER -> "필터"
         EditorTool.ADJUST -> "조정"
+        EditorTool.UPSCALE -> "화질"
         EditorTool.STICKER -> "스티커"
         EditorTool.CROP -> "자르기"
         EditorTool.RESIZE -> "크기"
@@ -292,6 +308,7 @@ private val EditorTool.icon: ImageVector
     get() = when (this) {
         EditorTool.FILTER -> Icons.Filled.PhotoFilter
         EditorTool.ADJUST -> Icons.Filled.Tune
+        EditorTool.UPSCALE -> Icons.Filled.AutoFixHigh
         EditorTool.STICKER -> Icons.Filled.EmojiEmotions
         EditorTool.CROP -> Icons.Filled.Crop
         EditorTool.RESIZE -> Icons.Filled.PhotoSizeSelectLarge
@@ -321,7 +338,12 @@ private fun HoldToCompareButton(onHoldChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun EmptyState(loading: Boolean, onPick: () -> Unit, onPickAlternative: () -> Unit) {
+private fun EmptyState(
+    loading: Boolean,
+    onPick: () -> Unit,
+    onPickAlternative: () -> Unit,
+    onLicenses: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -361,7 +383,34 @@ private fun EmptyState(loading: Boolean, onPick: () -> Unit, onPickAlternative: 
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        TextButton(onClick = onLicenses) {
+            Text("오픈소스 라이선스", style = MaterialTheme.typography.labelSmall)
+        }
     }
+}
+
+@Composable
+private fun LicensesDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val text = remember {
+        runCatching {
+            context.assets.open("licenses/third_party.txt").bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("오픈소스 라이선스") },
+        text = {
+            Text(
+                text,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            )
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
+    )
 }
 
 @Composable

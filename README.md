@@ -9,6 +9,7 @@
 | 사진 열기 | 폰 기본 갤러리 앱(삼성 갤러리 우선)에서 선택, 포토 피커도 가능, 갤러리에서 **공유 / 편집 → UPIK** |
 | 필터 | 12종(필름·뽀얀·청량·크림·빈티지·시네마·무디·웜·쿨·비비드·흑백·흑백필름) + 강도, **`.cube` LUT 가져오기(내 필터)** |
 | 조정 | 밝기 · 대비 · 채도 · 색온도 · 틴트 · 하이라이트 · 그림자 · 페이드 · 비네팅 |
+| 화질 | **AI 화질 개선 ×2 / ×4** (Real-ESRGAN, 폰 안에서 처리, 결과 최대 4096px, 되돌리기) |
 | Strava | 내 활동을 골라 **기록(거리·페이스·시간) · 고도 그래프 · 심박 그래프 · 경로선** 스티커 생성, 사진 촬영 시각과 맞는 활동 자동 추천 |
 | 스티커 | **PNG/WebP 가져오기** (투명 여백 자동 제거, 보관함에 저장) · 드래그 이동 · 두 손가락 확대/회전 · 좌우 반전 · 삭제 |
 | 자르기 | 인스타 비율 1:1 · 4:5 · 3:4 · 9:16(스토리) · 1.91:1, 프레임 드래그/핀치, 고르면 저장 크기 가로 1080 |
@@ -31,7 +32,6 @@
 
 | 단계 | 기능 | 기술 |
 |---|---|---|
-| 2 | **화질 개선 (AI 업스케일)** | Real-ESRGAN 경량 모델 + ONNX Runtime (온디바이스, 타일 처리) |
 | 3 | 뷰티: 피부 보정, 잡티 제거(자동 / 터치 스팟) | MediaPipe Face Landmarker, 피부 마스크 + 엣지 보존 블러, OpenCV inpaint |
 | 4 | 골격 변경: 얼굴(턱·눈·코), 몸(다리·허리), 리퀴파이 | Face / Pose Landmarker + 메시 워핑 |
 | 5 | AI 스타일 | 방식 결정 필요 (온디바이스 TFLite vs Gemini API) |
@@ -54,6 +54,12 @@ push할 때마다 GitHub Actions가 테스트 → APK 빌드 → **GitHub Releas
 - Secret이 없으면 임시 키로 빌드해서 `preview-N` 프리릴리스로만 올립니다. 이 빌드는 자동 업데이트 대상이 아닙니다.
 - 등록: 저장소 **Settings → Secrets and variables → Actions → New repository secret**
   → Name `UPIK_SIGNING_PASSPHRASE`, Value = 패스프레이즈
+
+## AI 화질 개선 모델
+
+- `app/src/main/assets/models/realesr_general_x4v3_dn05_256.onnx`: Real-ESRGAN `realesr-general-x4v3`와 `-wdn-x4v3`를 denoise 0.5로 섞어(원본 기본값) ONNX(opset 17)로 변환
+- 입력 256×256 타일(가장자리 24px 겹침) → ×4, ×2는 2×2 평균으로 줄여서 이어붙임
+- 라이선스: Real-ESRGAN BSD-3-Clause, ONNX Runtime MIT (앱 첫 화면 → 오픈소스 라이선스)
 
 ## 빌드
 
