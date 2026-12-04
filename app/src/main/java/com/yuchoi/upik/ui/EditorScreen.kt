@@ -260,6 +260,7 @@ fun EditorScreen(vm: EditorViewModel) {
             onLogin = launchStravaLogin,
             onRetry = vm::retryStrava,
             onSelect = vm::selectStravaActivity,
+            onLoadMore = vm::loadMoreStravaActivities,
             onToggle = vm::toggleStravaSticker,
             onColor = vm::setStravaColor,
             onTemplate = vm::selectStravaTemplate,

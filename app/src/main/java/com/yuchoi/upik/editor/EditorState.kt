@@ -92,6 +92,12 @@ data class StravaUiState(
     val visible: Boolean = false,
     val stage: StravaStage = StravaStage.LOADING,
     val activities: List<StravaActivity> = emptyList(),
+    /** Pages of activities loaded so far (newest first); scrolling to the end loads the next. */
+    val pagesLoaded: Int = 0,
+    val loadingMore: Boolean = false,
+    /** Nothing older on Strava. */
+    val endReached: Boolean = false,
+    val moreError: String? = null,
     /** Activity whose time matches the photo's capture time. */
     val suggestedId: Long? = null,
     val selectedId: Long? = null,

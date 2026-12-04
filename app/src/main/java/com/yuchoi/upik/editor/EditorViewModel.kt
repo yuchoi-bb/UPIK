@@ -21,6 +21,7 @@ import com.yuchoi.upik.core.image.ExportFormat
 import com.yuchoi.upik.core.image.ImageRenderer
 import com.yuchoi.upik.core.resize.ResizeSpec
 import com.yuchoi.upik.core.strava.ActivityMatcher
+import com.yuchoi.upik.core.strava.ActivityPaging
 import com.yuchoi.upik.core.strava.ElasticStats
 import com.yuchoi.upik.core.strava.StatsContent
 import com.yuchoi.upik.core.strava.StickerColor
@@ -527,12 +528,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /** Blocking; call on Dispatchers.IO. */
     private fun loadStravaActivities() {
         try {
-            val list = stravaRepo.recentActivities()
+            val list = stravaRepo.recentActivities(page = 1)
             val suggested = ActivityMatcher.bestMatch(list, _state.value.captureTime)
             updateStrava {
                 it.copy(
                     stage = StravaStage.LIST,
                     activities = list,
+                    pagesLoaded = 1,
+                    loadingMore = false,
+                    endReached = ActivityPaging.isLast(list, StravaRepository.PAGE_SIZE),
+                    moreError = null,
                     suggestedId = suggested?.id,
                     selectedId = suggested?.id ?: list.firstOrNull()?.id,
                     error = null,
@@ -545,6 +550,37 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         } catch (t: Throwable) {
             updateStrava {
                 it.copy(stage = StravaStage.ERROR, error = errorText("기록을 불러오지 못했어요", t), retryStage = StravaStage.LIST)
+            }
+        }
+    }
+
+    /** Scrolled to the end of the activity list: loads the next (older) page. */
+    fun loadMoreStravaActivities() {
+        val s = _state.value.strava
+        if (s.loadingMore || s.endReached || s.stage != StravaStage.LIST || s.pagesLoaded == 0) return
+        val next = s.pagesLoaded + 1
+        updateStrava { it.copy(loadingMore = true, moreError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val page = stravaRepo.recentActivities(page = next)
+                val photoTime = _state.value.captureTime
+                updateStrava { st ->
+                    val all = ActivityPaging.merge(st.activities, page)
+                    st.copy(
+                        activities = all,
+                        pagesLoaded = next,
+                        loadingMore = false,
+                        endReached = ActivityPaging.isLast(page, StravaRepository.PAGE_SIZE),
+                        // An older photo may match an activity further back.
+                        suggestedId = st.suggestedId ?: ActivityMatcher.bestMatch(all, photoTime)?.id,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: StravaRepository.NotConnectedException) {
+                updateStrava { it.copy(loadingMore = false, stage = StravaStage.LOGIN, error = e.message) }
+            } catch (t: Throwable) {
+                updateStrava { it.copy(loadingMore = false, moreError = errorText("이전 기록을 불러오지 못했어요", t)) }
             }
         }
     }

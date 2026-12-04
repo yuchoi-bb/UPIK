@@ -75,7 +75,8 @@ class StravaRepository(context: Context) {
         prefs.edit().remove(KEY_STATE).apply()
     }
 
-    fun recentActivities(): List<StravaActivity> = withToken { StravaApi.activities(it, 30) }
+    /** Activities of all sports, newest first, [PAGE_SIZE] per [page]. */
+    fun recentActivities(page: Int = 1): List<StravaActivity> = withToken { StravaApi.activities(it, PAGE_SIZE, page) }
 
     fun streams(activityId: Long): ActivityStreams = withToken { StravaApi.streams(it, activityId) }
 
@@ -136,6 +137,8 @@ class StravaRepository(context: Context) {
         IOException("Strava에 다시 로그인해 주세요" + if (detail != null) "\n$detail" else "")
 
     companion object {
+        const val PAGE_SIZE = 30
+
         /** Must match the intent filter in AndroidManifest.xml. Callback domain = "localhost". */
         const val REDIRECT_SCHEME = "upik"
         const val REDIRECT_HOST = "localhost"

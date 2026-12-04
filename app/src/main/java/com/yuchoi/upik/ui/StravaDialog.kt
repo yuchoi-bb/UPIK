@@ -36,6 +36,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +74,7 @@ fun StravaDialog(
     onLogin: () -> Unit,
     onRetry: () -> Unit,
     onSelect: (Long) -> Unit,
+    onLoadMore: () -> Unit,
     onToggle: (StravaStickerKind) -> Unit,
     onColor: (StickerColor) -> Unit,
     onTemplate: (String?) -> Unit,
@@ -95,7 +98,8 @@ fun StravaDialog(
                     StravaStage.LOADING -> BusyContent("Strava에서 기록을 불러오는 중…")
                     StravaStage.GENERATING -> BusyContent("스티커를 만드는 중…")
                     StravaStage.LIST -> ListContent(
-                        state, onDismiss, onSelect, onToggle, onColor, onTemplate, onDeleteTemplate, onGenerate, onDisconnect,
+                        state, onDismiss, onSelect, onLoadMore, onToggle, onColor, onTemplate, onDeleteTemplate,
+                        onGenerate, onDisconnect,
                     )
                     StravaStage.ERROR -> ErrorContent(state, onDismiss, onRetry)
                 }
@@ -236,6 +240,7 @@ private fun ListContent(
     state: StravaUiState,
     onDismiss: () -> Unit,
     onSelect: (Long) -> Unit,
+    onLoadMore: () -> Unit,
     onToggle: (StravaStickerKind) -> Unit,
     onColor: (StickerColor) -> Unit,
     onTemplate: (String?) -> Unit,
@@ -244,6 +249,16 @@ private fun ListContent(
     onDisconnect: () -> Unit,
 ) {
     val template = state.templates.firstOrNull { it.id == state.templateId }
+    // Scrolling to the end of the list loads older activities.
+    val listScroll = rememberScrollState()
+    val nearEnd by remember {
+        derivedStateOf {
+            listScroll.maxValue in 1 until Int.MAX_VALUE && listScroll.value >= listScroll.maxValue - 120
+        }
+    }
+    LaunchedEffect(nearEnd, state.activities.size) {
+        if (nearEnd) onLoadMore()
+    }
     Column {
         Text("활동", style = MaterialTheme.typography.labelLarge)
         Spacer(Modifier.height(4.dp))
@@ -251,7 +266,7 @@ private fun ListContent(
             Modifier
                 .fillMaxWidth()
                 .heightIn(max = 260.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(listScroll),
         ) {
             if (state.activities.isEmpty()) {
                 Text(
@@ -268,6 +283,7 @@ private fun ListContent(
                     onClick = { onSelect(activity.id) },
                 )
             }
+            if (state.activities.isNotEmpty()) MoreFooter(state, onLoadMore)
         }
         Spacer(Modifier.height(12.dp))
         Text("템플릿", style = MaterialTheme.typography.labelLarge)
@@ -348,6 +364,40 @@ private fun ListContent(
                 onClick = onGenerate,
                 enabled = state.selectedId != null && (template != null || state.options.any),
             ) { Text("만들기") }
+        }
+    }
+}
+
+/** End of the activity list: loading, retry, "no more", or a manual "더 보기". */
+@Composable
+private fun MoreFooter(state: StravaUiState, onLoadMore: () -> Unit) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        when {
+            state.loadingMore -> {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("이전 기록 불러오는 중…", style = MaterialTheme.typography.bodySmall, color = muted)
+            }
+            state.moreError != null -> {
+                Text(
+                    state.moreError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onLoadMore) { Text("다시 시도") }
+            }
+            state.endReached -> Text("마지막 기록이에요", style = MaterialTheme.typography.bodySmall, color = muted)
+            else -> TextButton(onClick = onLoadMore) { Text("이전 기록 더 보기") }
         }
     }
 }

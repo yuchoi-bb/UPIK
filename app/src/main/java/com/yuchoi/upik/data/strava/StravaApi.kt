@@ -61,8 +61,11 @@ object StravaApi {
             ),
         )
 
-    fun activities(accessToken: String, perPage: Int = 30): List<StravaActivity> =
-        parseActivities(get(StravaStep.ACTIVITIES, "$API_BASE/athlete/activities?per_page=$perPage", accessToken))
+    /** Newest first; [page] 1 = most recent [perPage] activities, 2 = the ones before, ... */
+    fun activities(accessToken: String, perPage: Int = 30, page: Int = 1): List<StravaActivity> =
+        parseActivities(
+            get(StravaStep.ACTIVITIES, "$API_BASE/athlete/activities?per_page=$perPage&page=$page", accessToken),
+        )
 
     fun streams(accessToken: String, activityId: Long): ActivityStreams {
         val url = "$API_BASE/activities/$activityId/streams" +
