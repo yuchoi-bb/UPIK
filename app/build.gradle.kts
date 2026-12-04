@@ -4,6 +4,18 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Versioning: CI passes the workflow run number, so every published build has a higher
+// versionCode than the last one (required for in-app updates). Local builds stay at 1.
+val upikVersionCode = System.getenv("UPIK_VERSION_CODE")?.toIntOrNull() ?: 1
+val upikVersionName = System.getenv("UPIK_VERSION_NAME") ?: "0.1.0-local"
+
+// Stable signing key: CI decrypts signing/upik-release.jks.gpg with the
+// UPIK_SIGNING_PASSPHRASE secret. Without it the release build falls back to the
+// per-machine debug key, and such builds cannot update an installed stable build.
+val upikKeystore = System.getenv("UPIK_KEYSTORE_FILE")?.let { file(it) }?.takeIf { it.isFile }
+val upikKeystorePassword = System.getenv("UPIK_KEYSTORE_PASSWORD")
+val stableSigned = upikKeystore != null && !upikKeystorePassword.isNullOrEmpty()
+
 android {
     namespace = "com.yuchoi.upik"
     compileSdk = 35
@@ -12,15 +24,33 @@ android {
         applicationId = "com.yuchoi.upik"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = upikVersionCode
+        versionName = upikVersionName
+
+        buildConfigField("String", "UPDATE_REPO", "\"yuchoi-bb/UPIK\"")
+        buildConfigField("boolean", "STABLE_SIGNED", stableSigned.toString())
+    }
+
+    signingConfigs {
+        if (stableSigned) {
+            create("upik") {
+                storeFile = upikKeystore
+                storePassword = upikKeystorePassword
+                keyAlias = "upik"
+                keyPassword = upikKeystorePassword
+            }
+        }
     }
 
     buildTypes {
         release {
-            // Personal sideload build: optimized (non-debuggable) but signed with the debug key.
+            // Personal sideload build: optimized (non-debuggable).
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (stableSigned) {
+                signingConfigs.getByName("upik")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -39,6 +69,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -66,4 +97,6 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)
+    // Android's org.json is a stub in local unit tests; use the real implementation there.
+    testImplementation(libs.json)
 }

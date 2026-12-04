@@ -3,8 +3,10 @@ package com.yuchoi.upik.editor
 import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.yuchoi.upik.BuildConfig
 import com.yuchoi.upik.core.color.Adjustments
 import com.yuchoi.upik.core.color.ColorPipeline
 import com.yuchoi.upik.core.color.FilterItem
@@ -15,9 +17,11 @@ import com.yuchoi.upik.core.image.BitmapOps
 import com.yuchoi.upik.core.image.ExportFormat
 import com.yuchoi.upik.core.image.ImageRenderer
 import com.yuchoi.upik.core.resize.ResizeSpec
+import com.yuchoi.upik.core.update.UpdateMath
 import com.yuchoi.upik.data.LutRepository
 import com.yuchoi.upik.data.StickerAsset
 import com.yuchoi.upik.data.StickerRepository
+import com.yuchoi.upik.data.update.UpdateRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +38,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private val stickerRepo = StickerRepository(application)
     private val lutRepo = LutRepository(application)
+    private val updateRepo = UpdateRepository(application, BuildConfig.UPDATE_REPO)
+
+    @Volatile
+    private var lastUpdateCheck = 0L
+    private var updateCheckJob: Job? = null
+    private var downloadJob: Job? = null
 
     private val _state = MutableStateFlow(EditorState())
     val state: StateFlow<EditorState> = _state.asStateFlow()
@@ -106,8 +116,104 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 filterThumbs = emptyMap(),
                 stickers = emptyList(),
                 selectedStickerId = null,
+                // A skipped update is offered again once editing is finished.
+                skippedUpdateVersion = null,
             )
         }
+    }
+
+    // ---------------------------------------------------------------- app updates
+
+    /**
+     * Looks for a newer build on GitHub Releases. Called whenever the app comes to the
+     * foreground; network checks are throttled to one per [UPDATE_CHECK_INTERVAL_MS].
+     */
+    fun checkForUpdate(force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && lastUpdateCheck != 0L && now - lastUpdateCheck < UPDATE_CHECK_INTERVAL_MS) return
+        if (updateCheckJob?.isActive == true) return
+        val phase = _state.value.updatePrompt?.phase
+        if (phase == UpdatePhase.DOWNLOADING || phase == UpdatePhase.READY) return
+        lastUpdateCheck = now
+        updateCheckJob = viewModelScope.launch(Dispatchers.IO) {
+            val update = try {
+                updateRepo.fetchLatestRelease()?.let { UpdateMath.toUpdate(it, BuildConfig.VERSION_CODE) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                lastUpdateCheck = 0L // Offline or rate-limited: try again next time.
+                return@launch
+            }
+            if (update == null) {
+                updateRepo.clearDownloads()
+                _state.update {
+                    val p = it.updatePrompt?.phase
+                    if (p == UpdatePhase.AVAILABLE || p == UpdatePhase.FAILED) it.copy(updatePrompt = null) else it
+                }
+            } else {
+                _state.update { s ->
+                    val current = s.updatePrompt
+                    if (current != null && current.update.versionCode == update.versionCode &&
+                        current.phase != UpdatePhase.FAILED
+                    ) {
+                        s
+                    } else {
+                        s.copy(updatePrompt = UpdatePrompt(update))
+                    }
+                }
+            }
+        }
+    }
+
+    /** Skipping is allowed while a photo is being edited (and always for preview builds). */
+    fun skipUpdate() {
+        _state.update { s ->
+            val prompt = s.updatePrompt ?: return@update s
+            if (s.hasImage || !BuildConfig.STABLE_SIGNED) {
+                s.copy(skippedUpdateVersion = prompt.update.versionCode)
+            } else {
+                s
+            }
+        }
+    }
+
+    fun startUpdateDownload() {
+        val prompt = _state.value.updatePrompt ?: return
+        if (downloadJob?.isActive == true) return
+        _state.update { it.copy(updatePrompt = prompt.copy(phase = UpdatePhase.DOWNLOADING, progress = 0f, error = null)) }
+        downloadJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val file = updateRepo.download(prompt.update) { progress ->
+                    _state.update { s -> s.copy(updatePrompt = s.updatePrompt?.copy(progress = progress)) }
+                }
+                _state.update { s ->
+                    s.copy(
+                        updatePrompt = s.updatePrompt?.copy(
+                            phase = UpdatePhase.READY,
+                            progress = 1f,
+                            apkPath = file.absolutePath,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(
+                        updatePrompt = s.updatePrompt?.copy(
+                            phase = UpdatePhase.FAILED,
+                            error = errorText("업데이트를 받지 못했어요", t),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /** Closes a failed update; it is offered again on the next foreground check. */
+    fun dismissUpdateFailure() {
+        lastUpdateCheck = 0L
+        _state.update { it.copy(updatePrompt = null) }
     }
 
     fun selectTool(tool: EditorTool) {
@@ -352,5 +458,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private companion object {
         const val THUMB_EDGE = 200
+        const val UPDATE_CHECK_INTERVAL_MS = 10 * 60 * 1000L
     }
 }

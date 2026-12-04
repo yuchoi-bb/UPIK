@@ -23,15 +23,24 @@
 | 4 | 골격 변경: 얼굴(턱·눈·코), 몸(다리·허리), 리퀴파이 | Face / Pose Landmarker + 메시 워핑 |
 | 5 | AI 스타일 | 방식 결정 필요 (온디바이스 TFLite vs Gemini API) |
 
-## APK 설치
+## 설치와 자동 업데이트
 
-push할 때마다 GitHub Actions가 테스트를 돌리고 APK를 빌드합니다.
+push할 때마다 GitHub Actions가 테스트 → APK 빌드 → **GitHub Releases 게시**까지 합니다.
 
-1. **Actions** 탭 → 최신 *Android CI* 실행 → **Artifacts**의 `UPIK-apk` 다운로드
-2. zip을 풀고 APK 설치 (출처를 알 수 없는 앱 설치 허용 필요)
+- 설치: [Releases](https://github.com/yuchoi-bb/UPIK/releases)에서 최신 `UPIK-x.y.z.apk`를 받아 설치
+- 자동 업데이트: 앱을 실행하거나 백그라운드에서 다시 열 때 최신 Release를 확인(10분 간격)하고 설치를 안내합니다.
+  - 사진 편집 중이면 **건너뛰기** 가능 → 사진을 닫으면 다시 안내
+  - 편집 중이 아니면 건너뛸 수 없음 (다운로드 실패 시에만 닫기 가능)
+  - 받은 APK는 SHA-256을 확인한 뒤 시스템 설치 화면으로 넘깁니다.
 
-> CI는 실행할 때마다 임시 서명 키를 쓰기 때문에, 새 버전을 설치하기 전에 기존 앱을 지워야 합니다.
-> 키를 고정하려면 저장소 Secret에 서명 키를 등록하는 설정이 필요합니다.
+### 서명 키
+
+업데이트 설치가 되려면 모든 빌드가 같은 키로 서명돼야 합니다.
+
+- 키는 `signing/upik-release.jks.gpg`에 **암호화**되어 저장소에 있고, CI가 Secret `UPIK_SIGNING_PASSPHRASE`로 복호화합니다.
+- Secret이 없으면 임시 키로 빌드해서 `preview-N` 프리릴리스로만 올립니다. 이 빌드는 자동 업데이트 대상이 아닙니다.
+- 등록: 저장소 **Settings → Secrets and variables → Actions → New repository secret**
+  → Name `UPIK_SIGNING_PASSPHRASE`, Value = 패스프레이즈
 
 ## 빌드
 

@@ -66,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yuchoi.upik.BuildConfig
 import com.yuchoi.upik.editor.EditorTool
 import com.yuchoi.upik.editor.EditorViewModel
 
@@ -192,6 +193,18 @@ fun EditorScreen(vm: EditorViewModel) {
         )
     }
 
+    val updatePrompt = state.updatePrompt
+    if (updatePrompt != null && state.showUpdatePrompt) {
+        UpdateDialog(
+            prompt = updatePrompt,
+            editing = state.hasImage,
+            stableSigned = BuildConfig.STABLE_SIGNED,
+            onDownload = vm::startUpdateDownload,
+            onSkip = vm::skipUpdate,
+            onCloseFailure = vm::dismissUpdateFailure,
+        )
+    }
+
     if (showCloseDialog) {
         AlertDialog(
             onDismissRequest = { showCloseDialog = false },
@@ -297,6 +310,12 @@ private fun EmptyState(loading: Boolean, onPick: () -> Unit) {
                 Text("사진 선택")
             }
         }
+        Spacer(Modifier.height(24.dp))
+        Text(
+            "v${BuildConfig.VERSION_NAME}" + if (BuildConfig.STABLE_SIGNED) "" else " · 임시 서명",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

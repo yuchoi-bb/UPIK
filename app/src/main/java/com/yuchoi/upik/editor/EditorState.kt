@@ -11,6 +11,7 @@ import com.yuchoi.upik.core.image.ExportFormat
 import com.yuchoi.upik.core.resize.PixelSize
 import com.yuchoi.upik.core.resize.ResizeMath
 import com.yuchoi.upik.core.resize.ResizeSpec
+import com.yuchoi.upik.core.update.AppUpdate
 import com.yuchoi.upik.data.StickerAsset
 
 enum class EditorTool { FILTER, ADJUST, STICKER, RESIZE }
@@ -31,6 +32,17 @@ data class UiMessage(
     val text: String,
     val savedUri: Uri? = null,
     val id: Long = System.nanoTime(),
+)
+
+enum class UpdatePhase { AVAILABLE, DOWNLOADING, READY, FAILED }
+
+/** A newer build was found; tracks its download/install progress. */
+data class UpdatePrompt(
+    val update: AppUpdate,
+    val phase: UpdatePhase = UpdatePhase.AVAILABLE,
+    val progress: Float = 0f,
+    val apkPath: String? = null,
+    val error: String? = null,
 )
 
 data class EditorState(
@@ -57,8 +69,14 @@ data class EditorState(
     val tool: EditorTool = EditorTool.FILTER,
     val isSaving: Boolean = false,
     val message: UiMessage? = null,
+    val updatePrompt: UpdatePrompt? = null,
+    /** Version the user chose to skip while editing; cleared when the photo is closed. */
+    val skippedUpdateVersion: Int? = null,
 ) {
     val hasImage: Boolean get() = source != null
+
+    val showUpdatePrompt: Boolean
+        get() = updatePrompt != null && updatePrompt.update.versionCode != skippedUpdateVersion
 
     val outputSize: PixelSize?
         get() = source?.let { ResizeMath.target(it.width, it.height, resize) }

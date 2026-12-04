@@ -10,6 +10,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.yuchoi.upik.editor.EditorViewModel
 import com.yuchoi.upik.ui.EditorScreen
 import com.yuchoi.upik.ui.theme.UpikTheme
@@ -23,6 +25,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
+        // Check for a new build on launch and whenever the app returns from the background.
+        lifecycle.addObserver(
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_START) viewModel.checkForUpdate()
+            },
         )
         if (savedInstanceState == null) handleIncoming(intent)
         setContent {
