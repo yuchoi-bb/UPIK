@@ -65,6 +65,8 @@ data class StravaUiState(
     /** Where "다시 시도" goes from the error screen. */
     val retryStage: StravaStage = StravaStage.LIST,
     val clientId: String = "",
+    /** Saved secret, kept in memory only so the user can check it (masked by default). */
+    val clientSecret: String = "",
 )
 
 enum class UpdatePhase { AVAILABLE, DOWNLOADING, READY, FAILED }

@@ -150,11 +150,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun openStrava() {
         updateStrava { it.copy(visible = true, stage = StravaStage.LOADING, error = null) }
         viewModelScope.launch(Dispatchers.IO) {
+            val id = stravaRepo.clientId.orEmpty()
+            val secret = stravaRepo.clientSecret.orEmpty()
+            updateStrava { it.copy(clientId = id, clientSecret = secret) }
             when {
-                !stravaRepo.hasCredentials ->
-                    updateStrava { it.copy(stage = StravaStage.SETUP, clientId = stravaRepo.clientId.orEmpty()) }
-                !stravaRepo.isConnected ->
-                    updateStrava { it.copy(stage = StravaStage.LOGIN, clientId = stravaRepo.clientId.orEmpty()) }
+                !stravaRepo.hasCredentials -> updateStrava { it.copy(stage = StravaStage.SETUP) }
+                !stravaRepo.isConnected -> updateStrava { it.copy(stage = StravaStage.LOGIN) }
                 else -> loadStravaActivities()
             }
         }
@@ -175,7 +176,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch(Dispatchers.IO) {
             stravaRepo.saveCredentials(id, secret)
-            updateStrava { it.copy(stage = StravaStage.LOGIN, error = null, clientId = id) }
+            updateStrava { it.copy(stage = StravaStage.LOGIN, error = null, clientId = id, clientSecret = secret) }
         }
     }
 

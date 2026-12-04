@@ -12,7 +12,16 @@ import java.net.URL
 import java.net.URLEncoder
 import java.time.LocalDateTime
 
+/** A failed Strava request. [message] holds a hint plus the exact details for the user. */
 class StravaHttpException(val code: Int, message: String) : IOException(message)
+
+/** Request steps, shown in error messages so the user can tell what failed. */
+object StravaStep {
+    const val TOKEN = "토큰 발급"
+    const val REFRESH = "토큰 갱신"
+    const val ACTIVITIES = "활동 목록"
+    const val STREAMS = "기록 데이터"
+}
 
 /**
  * Minimal Strava API v3 client (blocking; call from Dispatchers.IO).
@@ -27,6 +36,7 @@ object StravaApi {
     fun exchangeCode(clientId: String, clientSecret: String, code: String): TokenSet =
         parseToken(
             postForm(
+                StravaStep.TOKEN,
                 TOKEN_URL,
                 mapOf(
                     "client_id" to clientId,
@@ -40,6 +50,7 @@ object StravaApi {
     fun refresh(clientId: String, clientSecret: String, refreshToken: String): TokenSet =
         parseToken(
             postForm(
+                StravaStep.REFRESH,
                 TOKEN_URL,
                 mapOf(
                     "client_id" to clientId,
@@ -51,27 +62,27 @@ object StravaApi {
         )
 
     fun activities(accessToken: String, perPage: Int = 30): List<StravaActivity> =
-        parseActivities(get("$API_BASE/athlete/activities?per_page=$perPage", accessToken))
+        parseActivities(get(StravaStep.ACTIVITIES, "$API_BASE/athlete/activities?per_page=$perPage", accessToken))
 
     fun streams(accessToken: String, activityId: Long): ActivityStreams {
         val url = "$API_BASE/activities/$activityId/streams" +
             "?keys=time,distance,altitude,heartrate,latlng&key_by_type=true"
         return try {
-            parseStreams(get(url, accessToken))
+            parseStreams(get(StravaStep.STREAMS, url, accessToken))
         } catch (e: StravaHttpException) {
             // Manual activities have no streams.
             if (e.code == HttpURLConnection.HTTP_NOT_FOUND) ActivityStreams() else throw e
         }
     }
 
-    private fun get(url: String, accessToken: String): String {
+    private fun get(step: String, url: String, accessToken: String): String {
         val conn = open(url).apply {
             setRequestProperty("Authorization", "Bearer $accessToken")
         }
-        return execute(conn)
+        return execute(step, conn)
     }
 
-    private fun postForm(url: String, form: Map<String, String>): String {
+    private fun postForm(step: String, url: String, form: Map<String, String>): String {
         val body = form.entries.joinToString("&") { (k, v) ->
             "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
         }.toByteArray(Charsets.UTF_8)
@@ -85,22 +96,21 @@ object StravaApi {
             conn.outputStream.use { it.write(body) }
         } catch (e: IOException) {
             conn.disconnect()
-            throw e
+            throw IOException("$step 실패 · 네트워크 오류 (${e.javaClass.simpleName}: ${e.message})", e)
         }
-        return execute(conn)
+        return execute(step, conn)
     }
 
-    private fun execute(conn: HttpURLConnection): String {
+    private fun execute(step: String, conn: HttpURLConnection): String {
         try {
-            val code = conn.responseCode
-            if (code in 200..299) return conn.inputStream.bufferedReader().use { it.readText() }
-            val message = when (code) {
-                401 -> "Strava 인증이 만료됐어요. 다시 로그인해 주세요"
-                403 -> "Strava 접근이 거부됐어요 (API 앱 설정·구독·권한을 확인해 주세요)"
-                429 -> "Strava 요청 한도를 넘었어요. 15분 뒤에 다시 시도해 주세요"
-                else -> "Strava 오류 (HTTP $code)"
+            val code = try {
+                conn.responseCode
+            } catch (e: IOException) {
+                throw IOException("$step 실패 · 네트워크 오류 (${e.javaClass.simpleName}: ${e.message})", e)
             }
-            throw StravaHttpException(code, message)
+            if (code in 200..299) return conn.inputStream.bufferedReader().use { it.readText() }
+            val body = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
+            throw stravaError(step, code, body)
         } finally {
             conn.disconnect()
         }
@@ -113,6 +123,56 @@ object StravaApi {
             setRequestProperty("Accept", "application/json")
             setRequestProperty("User-Agent", "UPIK-Android")
         }
+}
+
+// ---------------------------------------------------------------- errors
+
+/**
+ * Builds an error from Strava's response, e.g.
+ * `{"message":"Bad Request","errors":[{"resource":"Application","field":"client_secret","code":"invalid"}]}`.
+ * The message starts with a hint (when the cause is known) followed by the exact details:
+ * step, HTTP status, Strava's message and field errors.
+ */
+internal fun stravaError(step: String, code: Int, body: String): StravaHttpException {
+    var apiMessage: String? = null
+    val fields = mutableListOf<String>()
+    try {
+        val o = JSONObject(body)
+        apiMessage = o.optString("message").takeIf { it.isNotBlank() }
+        val errors = o.optJSONArray("errors")
+        if (errors != null) {
+            for (i in 0 until errors.length()) {
+                val e = errors.optJSONObject(i) ?: continue
+                val where = listOf(e.optString("resource"), e.optString("field")).filter { it.isNotBlank() }
+                val what = e.optString("code")
+                fields += (where.joinToString(".") + if (what.isNotBlank()) " $what" else "").trim()
+            }
+        }
+    } catch (e: Exception) {
+        // Not JSON (e.g. an HTML error page): keep the start of it as the message.
+        apiMessage = body.trim().take(120).takeIf { it.isNotEmpty() }
+    }
+    val hint = when {
+        fields.any { it.contains("client_secret") } ->
+            "Client Secret이 맞지 않아요. Strava API 설정 화면의 값과 비교해 주세요"
+        fields.any { it.contains("client_id") } -> "Client ID가 맞지 않아요"
+        fields.any { it.contains("redirect_uri") } ->
+            "Authorization Callback Domain이 localhost인지 확인해 주세요"
+        fields.any { it.contains("code") } && step == StravaStep.TOKEN ->
+            "인증 코드가 만료됐거나 이미 사용됐어요. 다시 로그인해 주세요"
+        code == 429 -> "Strava 요청 한도를 넘었어요. 15분 뒤에 다시 시도해 주세요"
+        code == 403 -> "Strava가 접근을 거부했어요 (구독, API 앱 상태, 권한을 확인해 주세요)"
+        code == 401 && (step == StravaStep.TOKEN || step == StravaStep.REFRESH) ->
+            "Strava가 앱 인증 정보를 거부했어요 (Client ID / Secret 확인)"
+        code == 401 -> "Strava 로그인이 만료됐어요. 다시 로그인해 주세요"
+        else -> null
+    }
+    val detail = buildString {
+        append(step).append(" 실패 · HTTP ").append(code)
+        apiMessage?.let { append(" · ").append(it) }
+        if (fields.isNotEmpty()) append(" · ").append(fields.joinToString(", "))
+    }
+    return StravaHttpException(code, if (hint != null) "$hint\n[$detail]" else "[$detail]")
 }
 
 // ---------------------------------------------------------------- JSON parsing

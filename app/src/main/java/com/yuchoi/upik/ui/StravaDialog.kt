@@ -21,9 +21,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -33,16 +38,20 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -95,7 +104,9 @@ private fun SetupContent(
 ) {
     val context = LocalContext.current
     var clientId by rememberSaveable { mutableStateOf(state.clientId) }
-    var clientSecret by rememberSaveable { mutableStateOf("") }
+    // Not saveable on purpose: the secret should not end up in saved instance state.
+    var clientSecret by remember { mutableStateOf(state.clientSecret) }
+    var showSecret by remember { mutableStateOf(false) }
     Column {
         Text("처음 한 번만 설정하면 돼요.", style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(8.dp))
@@ -123,7 +134,19 @@ private fun SetupContent(
             onValueChange = { clientSecret = it.trim() },
             label = { Text("Client Secret") },
             singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
+            visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            trailingIcon = {
+                IconButton(onClick = { showSecret = !showSecret }) {
+                    Icon(
+                        if (showSecret) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = if (showSecret) "숨기기" else "보기",
+                    )
+                }
+            },
+            supportingText = {
+                Text("${clientSecret.length}자 · Strava Secret은 보통 40자예요")
+            },
             modifier = Modifier.fillMaxWidth(),
         )
         Text(
@@ -152,12 +175,28 @@ private fun LoginContent(
     onLogin: () -> Unit,
     onEditCredentials: () -> Unit,
 ) {
+    var showSecret by remember { mutableStateOf(false) }
     Column {
         Text(
             "Strava에 로그인해서 '활동 보기' 권한을 허용해 주세요.\n" +
                 "Strava 앱이 있으면 앱에서 바로 승인돼요.",
             style = MaterialTheme.typography.bodyMedium,
         )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "저장된 Client ID: ${state.clientId.ifEmpty { "없음" }}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "저장된 Secret: " + if (showSecret) state.clientSecret else maskSecret(state.clientSecret),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { showSecret = !showSecret }) { Text(if (showSecret) "숨기기" else "보기") }
+        }
         ErrorLine(state.error)
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -310,7 +349,9 @@ private fun ErrorContent(state: StravaUiState, onDismiss: () -> Unit, onRetry: (
             color = MaterialTheme.colorScheme.error,
         )
         Spacer(Modifier.height(16.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            CopyErrorButton(state.error)
+            Spacer(Modifier.weight(1f))
             TextButton(onClick = onDismiss) { Text("닫기") }
             Spacer(Modifier.width(8.dp))
             Button(onClick = onRetry) { Text("다시 시도") }
@@ -327,7 +368,23 @@ private fun ErrorLine(error: String?) {
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.padding(top = 8.dp),
         )
+        CopyErrorButton(error)
     }
+}
+
+/** Copies the full error (with HTTP status and Strava's details) so it can be shared. */
+@Composable
+private fun CopyErrorButton(error: String?) {
+    if (error == null) return
+    val clipboard = LocalClipboardManager.current
+    TextButton(onClick = { clipboard.setText(AnnotatedString(error)) }) { Text("오류 복사") }
+}
+
+/** "abcd…wxyz (40자)" style mask: enough to compare with the Strava settings page. */
+private fun maskSecret(secret: String): String = when {
+    secret.isEmpty() -> "없음"
+    secret.length <= 8 -> "•".repeat(secret.length) + " (${secret.length}자)"
+    else -> secret.take(4) + "•".repeat(6) + secret.takeLast(4) + " (${secret.length}자)"
 }
 
 private fun openUrl(context: Context, url: String) {

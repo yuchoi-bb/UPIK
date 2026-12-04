@@ -69,6 +69,36 @@ class StravaJsonTest {
     }
 
     @Test
+    fun tokenErrorShowsHintAndExactDetails() {
+        val e = stravaError(
+            StravaStep.TOKEN,
+            400,
+            """{"message":"Bad Request","errors":[{"resource":"Application","field":"client_secret","code":"invalid"}]}""",
+        )
+        assertEquals(400, e.code)
+        val msg = e.message!!
+        assertTrue(msg, msg.startsWith("Client Secret이 맞지 않아요"))
+        assertTrue(msg, msg.contains("[토큰 발급 실패 · HTTP 400 · Bad Request · Application.client_secret invalid]"))
+    }
+
+    @Test
+    fun expiredLoginOnApiCall() {
+        val e = stravaError(
+            StravaStep.ACTIVITIES,
+            401,
+            """{"message":"Authorization Error","errors":[{"resource":"Athlete","field":"access_token","code":"invalid"}]}""",
+        )
+        assertTrue(e.message!!, e.message!!.startsWith("Strava 로그인이 만료됐어요"))
+        assertTrue(e.message!!.contains("Athlete.access_token invalid"))
+    }
+
+    @Test
+    fun nonJsonErrorKeepsStatusAndBody() {
+        val e = stravaError(StravaStep.STREAMS, 503, "<html>Service Unavailable</html>")
+        assertEquals("[기록 데이터 실패 · HTTP 503 · <html>Service Unavailable</html>]", e.message)
+    }
+
+    @Test
     fun missingStreamsAreNull() {
         val s = parseStreams("""{"time": {"data": [0, 1, 2]}}""")
         assertNull(s.altitude)

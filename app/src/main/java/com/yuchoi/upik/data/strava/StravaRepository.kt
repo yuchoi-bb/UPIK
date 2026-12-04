@@ -27,6 +27,9 @@ class StravaRepository(context: Context) {
 
     val clientId: String? get() = store.get(KEY_CLIENT_ID)
 
+    /** Shown (masked or on request) so the user can check what was saved. */
+    val clientSecret: String? get() = store.get(KEY_CLIENT_SECRET)
+
     fun saveCredentials(clientId: String, clientSecret: String) {
         store.put(KEY_CLIENT_ID, clientId.trim())
         store.put(KEY_CLIENT_SECRET, clientSecret.trim())
@@ -54,13 +57,18 @@ class StravaRepository(context: Context) {
             throw IOException(if (error == "access_denied") "Strava 연결을 취소했어요" else "Strava 오류: $error")
         }
         val expected = prefs.getString(KEY_STATE, null)
-        if (expected == null || redirect.getQueryParameter("state") != expected) {
-            throw IOException("로그인 확인값이 맞지 않아요. 다시 로그인해 주세요")
+        val received = redirect.getQueryParameter("state")
+        if (expected == null || received != expected) {
+            throw IOException(
+                "로그인 확인값이 맞지 않아요. 로그인 버튼을 한 번만 눌러 다시 시도해 주세요\n" +
+                    "[state 불일치 · 받은 값 ${received?.take(8) ?: "없음"} · 기다린 값 ${expected?.take(8) ?: "없음"}]",
+            )
         }
-        val code = redirect.getQueryParameter("code") ?: throw IOException("Strava 인증 코드가 없어요")
-        val scope = redirect.getQueryParameter("scope").orEmpty()
-        if (!scope.contains("activity:read")) {
-            throw IOException("'활동 보기' 권한을 허용해야 기록을 가져올 수 있어요")
+        val code = redirect.getQueryParameter("code")
+            ?: throw IOException("Strava 인증 코드가 없어요\n[redirect: ${redirect.toString().take(160)}]")
+        val scope = redirect.getQueryParameter("scope")
+        if (scope != null && !scope.contains("activity:read")) {
+            throw IOException("'활동 보기' 권한을 허용해야 기록을 가져올 수 있어요\n[받은 권한: $scope]")
         }
         val tokens = StravaApi.exchangeCode(requireClientId(), requireClientSecret(), code)
         saveTokens(tokens)
@@ -107,7 +115,7 @@ class StravaRepository(context: Context) {
         } catch (e: StravaHttpException) {
             if (e.code == 400 || e.code == 401) {
                 disconnect()
-                throw NotConnectedException()
+                throw NotConnectedException(e.message)
             }
             throw e
         }
@@ -124,7 +132,8 @@ class StravaRepository(context: Context) {
     private fun requireClientId() = store.get(KEY_CLIENT_ID) ?: throw IOException("Client ID가 없어요")
     private fun requireClientSecret() = store.get(KEY_CLIENT_SECRET) ?: throw IOException("Client Secret이 없어요")
 
-    class NotConnectedException : IOException("Strava에 다시 로그인해 주세요")
+    class NotConnectedException(detail: String? = null) :
+        IOException("Strava에 다시 로그인해 주세요" + if (detail != null) "\n$detail" else "")
 
     companion object {
         /** Must match the intent filter in AndroidManifest.xml. Callback domain = "localhost". */
