@@ -22,6 +22,7 @@ class TemplateJsonTest {
             items = listOf(
                 TemplateItem(StravaStickerKind.ROUTE, StickerTransform(0.7f, 0.2f, 0.3f, 12f, true)),
                 TemplateItem(StravaStickerKind.COMBINED, StickerTransform(0.5f, 0.7f, 0.8f)),
+                TemplateItem(null, StickerTransform(0.5f, 0.05f, 0.2f), assetPath = "/data/stickers/logo.png"),
             ),
             cropAspect = CropAspect.FEED_4_5,
         )
@@ -35,6 +36,9 @@ class TemplateJsonTest {
         assertEquals(12f, r.items[0].transform.rotation, 1e-6f)
         assertTrue(r.items[0].transform.flipped)
         assertEquals(0.8f, r.items[1].transform.widthFrac, 1e-6f)
+        assertEquals(null, r.items[2].kind)
+        assertEquals("/data/stickers/logo.png", r.items[2].assetPath)
+        assertEquals(listOf(StravaStickerKind.ROUTE, StravaStickerKind.COMBINED), r.kinds)
         assertEquals(null, back[1].cropAspect)
     }
 

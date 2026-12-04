@@ -28,8 +28,8 @@ class StravaTemplatesTest {
     fun templateFromPlacedStoresCropRelativePositions() {
         val crop = CropRect(0.25f, 0f, 0.75f, 1f)
         val placed = listOf(
-            StravaStickerKind.ROUTE to StickerTransform(cx = 0.5f, cy = 0.2f, widthFrac = 0.25f),
-            StravaStickerKind.STATS to StickerTransform(cx = 0.5f, cy = 0.9f, widthFrac = 0.4f),
+            TemplateItem(StravaStickerKind.ROUTE, StickerTransform(cx = 0.5f, cy = 0.2f, widthFrac = 0.25f)),
+            TemplateItem(StravaStickerKind.STATS, StickerTransform(cx = 0.5f, cy = 0.9f, widthFrac = 0.4f)),
         )
         val t = StravaTemplates.fromPlaced("user:1", "러닝", placed, StickerColor.BLACK, crop, CropAspect.FEED_4_5)
         val route = t.placementOf(StravaStickerKind.ROUTE)!!
@@ -44,13 +44,47 @@ class StravaTemplatesTest {
     @Test
     fun duplicateKindsKeepTheLatestPlacement() {
         val placed = listOf(
-            StravaStickerKind.STATS to StickerTransform(cx = 0.5f, cy = 0.2f),
-            StravaStickerKind.ROUTE to StickerTransform(cx = 0.8f, cy = 0.2f),
-            StravaStickerKind.STATS to StickerTransform(cx = 0.5f, cy = 0.9f),
+            TemplateItem(StravaStickerKind.STATS, StickerTransform(cx = 0.5f, cy = 0.2f)),
+            TemplateItem(StravaStickerKind.ROUTE, StickerTransform(cx = 0.8f, cy = 0.2f)),
+            TemplateItem(StravaStickerKind.STATS, StickerTransform(cx = 0.5f, cy = 0.9f)),
+            TemplateItem(null, StickerTransform(cx = 0.5f, cy = 0.05f), assetPath = "/stickers/logo.png"),
         )
         val t = StravaTemplates.fromPlaced("user:3", "x", placed, StickerColor.WHITE, null, null)
         assertEquals(listOf(StravaStickerKind.STATS, StravaStickerKind.ROUTE), t.kinds)
         assertEquals(0.9f, t.placementOf(StravaStickerKind.STATS)!!.cy, 0f)
+        // PNGs (a logo) are kept as their own slots.
+        assertEquals("/stickers/logo.png", t.items.last().assetPath)
+        assertEquals("기록 · 경로 · PNG / 흰색", t.summary)
+    }
+
+    @Test
+    fun routeSlotIsItsLongerSide() {
+        // A tall route (twice as high as wide) in a 0.5 slot gets width 0.25.
+        assertEquals(0.25f, StravaTemplates.widthForSlot(StravaStickerKind.ROUTE, 0.5f, 2f), 1e-6f)
+        // A wide one uses the slot as its width.
+        assertEquals(0.5f, StravaTemplates.widthForSlot(StravaStickerKind.ROUTE, 0.5f, 0.6f), 1e-6f)
+        assertEquals(0.5f, StravaTemplates.slotForWidth(StravaStickerKind.ROUTE, 0.25f, 2f), 1e-6f)
+        // Other stickers keep their width.
+        assertEquals(0.5f, StravaTemplates.widthForSlot(StravaStickerKind.STATS_CARD, 0.5f, 2f), 1e-6f)
+    }
+
+    @Test
+    fun cardTemplatesMatchTheReference() {
+        val byId = StravaTemplates.builtIns.associateBy { it.id }
+        val pace = byId.getValue(StravaTemplates.DEFAULT_ID)
+        assertEquals(
+            listOf(StravaStickerKind.INFO, StravaStickerKind.PACE_CARD, StravaStickerKind.STATS_CARD),
+            pace.kinds,
+        )
+        assertEquals(CropAspect.SQUARE, pace.cropAspect)
+        val route = byId.getValue("builtin:card-route")
+        assertEquals(
+            listOf(StravaStickerKind.TITLE, StravaStickerKind.ROUTE, StravaStickerKind.STATS_CARD),
+            route.kinds,
+        )
+        // Info text ends near the right edge: cx + width / 2 ≈ 0.989.
+        val info = pace.placementOf(StravaStickerKind.INFO)!!
+        assertEquals(0.989f, info.cx + info.widthFrac / 2f, 1e-3f)
     }
 
     @Test

@@ -17,7 +17,10 @@ class TemplateRepository(context: Context) {
     private val file = File(context.filesDir, "strava_templates.json")
     private val prefs = context.getSharedPreferences("strava_templates", Context.MODE_PRIVATE)
 
-    /** Template picked last time, pre-selected the next time stickers are made. null = manual. */
+    /**
+     * Template picked last time, pre-selected the next time stickers are made.
+     * [MANUAL] = stickers picked by hand; null = never chosen.
+     */
     var lastUsedId: String?
         get() = prefs.getString(KEY_LAST_USED, null)
         set(value) {
@@ -40,8 +43,9 @@ class TemplateRepository(context: Context) {
         if (lastUsedId == id) lastUsedId = null
     }
 
-    private companion object {
-        const val KEY_LAST_USED = "last_used"
+    companion object {
+        const val MANUAL = "manual"
+        private const val KEY_LAST_USED = "last_used"
     }
 }
 
@@ -50,9 +54,11 @@ internal fun templatesToJson(templates: List<StravaTemplate>): String {
     for (t in templates) {
         val items = JSONArray()
         for (item in t.items) {
+            val entry = JSONObject()
+            item.kind?.let { entry.put("kind", it.name) }
+            item.assetPath?.let { entry.put("asset", it) }
             items.put(
-                JSONObject()
-                    .put("kind", item.kind.name)
+                entry
                     .put("cx", item.transform.cx.toDouble())
                     .put("cy", item.transform.cy.toDouble())
                     .put("width", item.transform.widthFrac.toDouble())
@@ -80,10 +86,14 @@ internal fun templatesFromJson(json: String): List<StravaTemplate> {
         val items = ArrayList<TemplateItem>()
         for (j in 0 until itemsJson.length()) {
             val entry = itemsJson.optJSONObject(j) ?: continue
-            val kind = enumOrNull<StravaStickerKind>(entry.optString("kind")) ?: continue
+            val kind = enumOrNull<StravaStickerKind>(entry.optString("kind"))
+            val asset = entry.optString("asset").takeIf { it.isNotEmpty() }
+            // Unknown kinds (from a newer version) and empty entries are skipped.
+            if (kind == null && asset == null) continue
             items += TemplateItem(
-                kind,
-                StickerTransform(
+                kind = kind,
+                assetPath = if (kind == null) asset else null,
+                transform = StickerTransform(
                     cx = entry.optDouble("cx", 0.5).toFloat(),
                     cy = entry.optDouble("cy", 0.5).toFloat(),
                     widthFrac = entry.optDouble("width", 0.35).toFloat(),

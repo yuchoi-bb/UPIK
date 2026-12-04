@@ -57,7 +57,8 @@ class StravaJsonTest {
               "distance": {"data": [0.0, 210.5]},
               "altitude": {"data": [12.0, 14.5]},
               "heartrate": {"data": [120, 131]},
-              "time": {"data": [0, 60]}
+              "time": {"data": [0, 60]},
+              "velocity_smooth": {"data": [0.0, 3.5]}
             }
         """.trimIndent()
         val s = parseStreams(json)
@@ -66,6 +67,7 @@ class StravaJsonTest {
         assertEquals(210.5, s.distance!![1], 1e-9)
         assertEquals(131, s.heartrate!![1])
         assertEquals(60, s.time!![1])
+        assertEquals(3.5, s.velocity!![1], 1e-9)
     }
 
     @Test

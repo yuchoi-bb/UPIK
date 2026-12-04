@@ -34,6 +34,11 @@ data class PlacedSticker(
     /** Set for stickers made from Strava data, so the layout can be saved as a template. */
     val stravaKind: StravaStickerKind? = null,
     val stravaColor: StickerColor? = null,
+    /**
+     * Overlay stickers (Strava, template PNGs) keep their place in the crop frame when the
+     * frame is moved or changed; other stickers stay on the photo.
+     */
+    val followsFrame: Boolean = false,
 ) {
     /** Height / width of the sticker image. */
     val aspect: Float get() = bitmap.height.toFloat() / bitmap.width.toFloat()

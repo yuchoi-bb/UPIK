@@ -63,6 +63,7 @@ object GraphMath {
         height: Float,
         padFraction: Double = 0.08,
         xRange: ClosedFloatingPointRange<Double>? = null,
+        yRange: ClosedFloatingPointRange<Double>? = null,
     ): FloatArray {
         val n = min(xs.size, ys.size)
         val out = FloatArray(n * 2)
@@ -82,11 +83,17 @@ object GraphMath {
             xMin = xRange.start
             xMax = xRange.endInclusive
         }
+        // An explicit y-range (e.g. a labelled scale) replaces the data range and padding.
+        val fixedY = yRange != null
+        if (yRange != null) {
+            yMin = yRange.start
+            yMax = yRange.endInclusive
+        }
         if (yMax - yMin < 1e-9) {
             yMin -= 1.0
             yMax += 1.0
         }
-        val pad = (yMax - yMin) * padFraction
+        val pad = if (fixedY) 0.0 else (yMax - yMin) * padFraction
         val lo = yMin - pad
         val hi = yMax + pad
         val useIndex = xMax - xMin < 1e-9
@@ -165,6 +172,39 @@ object GraphMath {
         val ys = DoubleArray(keep.size) { hr[keep[it]].toDouble() }
         val d = downsample(xs, ys, GRAPH_POINTS)
         return Series(d.xs, movingAverage(d.ys, 7))
+    }
+
+    /** Below this (m/s, ≈ 20:50 /km) a sample counts as stopped and is left out of pace graphs. */
+    const val MIN_MOVING_SPEED = 0.8
+
+    /**
+     * Moving speed (m/s) over distance, smoothed; stops are left out. Uses Strava's
+     * velocity_smooth stream, else speed derived from the distance and time streams.
+     */
+    fun speedSeries(streams: ActivityStreams): Series? {
+        val v = streams.velocity?.takeIf { it.size >= 2 } ?: deriveSpeed(streams) ?: return null
+        val base: DoubleArray = streams.distance?.takeIf { it.size == v.size }
+            ?: streams.time?.takeIf { it.size == v.size }?.let { t -> DoubleArray(t.size) { t[it].toDouble() } }
+            ?: DoubleArray(v.size) { it.toDouble() }
+        val keep = v.indices.filter { v[it] >= MIN_MOVING_SPEED }
+        if (keep.size < 2) return null
+        val xs = DoubleArray(keep.size) { base[keep[it]] }
+        val ys = DoubleArray(keep.size) { v[keep[it]] }
+        val d = downsample(xs, ys, GRAPH_POINTS)
+        return Series(d.xs, movingAverage(d.ys, 7))
+    }
+
+    /** Speed (m/s) from the distance and time streams, centred over ±[half] samples. */
+    fun deriveSpeed(streams: ActivityStreams, half: Int = 5): DoubleArray? {
+        val d = streams.distance ?: return null
+        val t = streams.time?.takeIf { it.size == d.size } ?: return null
+        if (d.size < 2) return null
+        return DoubleArray(d.size) { i ->
+            val a = max(0, i - half)
+            val b = min(d.size - 1, i + half)
+            val dt = t[b] - t[a]
+            if (dt <= 0) 0.0 else (d[b] - d[a]) / dt
+        }
     }
 
     /** Route points: the full-resolution stream when available, else the summary polyline. */

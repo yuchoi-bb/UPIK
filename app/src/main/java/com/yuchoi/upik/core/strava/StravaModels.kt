@@ -31,6 +31,8 @@ class ActivityStreams(
     val altitude: DoubleArray? = null,
     val heartrate: IntArray? = null,
     val latlng: List<LatLng>? = null,
+    /** Strava's smoothed speed (velocity_smooth), m/s. */
+    val velocity: DoubleArray? = null,
 )
 
 data class TokenSet(
@@ -51,19 +53,33 @@ object StravaOrange {
     const val SHADOW_ARGB: Int = 0x59000000
 }
 
-enum class StravaStickerKind(val label: String) {
-    STATS("기록"),
-    ELEVATION("고도"),
-    HEARTRATE("심박"),
-    ROUTE("경로"),
+enum class StravaStickerKind(val label: String, val needsStreams: Boolean) {
+    STATS("기록", false),
+    ELEVATION("고도", true),
+    HEARTRATE("심박", true),
+    ROUTE("경로", true),
 
     /** Elevation (area) and heart rate (line) in one graph sticker. */
-    COMBINED("고도+심박"),
+    COMBINED("고도+심박", true),
+
+    /** Activity name. */
+    TITLE("제목", false),
+
+    /** Sport type and date/time, right-aligned. */
+    INFO("종류·날짜", false),
+
+    /** Card look: wide graph with a scale (min/max) on the right. */
+    PACE_CARD("페이스 그래프", true),
+    HEARTRATE_CARD("심박 그래프", true),
+    ELEVATION_CARD("고도 그래프", true),
+
+    /** Card look: full-width row of stats with labels below. */
+    STATS_CARD("기록 한 줄", false),
     ;
 
     companion object {
         /** Kinds the user picks individually (COMBINED comes from the "한 장으로" switch). */
-        val selectable: List<StravaStickerKind> = listOf(ROUTE, ELEVATION, HEARTRATE, STATS)
+        val selectable: List<StravaStickerKind> = listOf(ROUTE, ELEVATION, HEARTRATE, STATS, TITLE, INFO)
     }
 }
 
@@ -74,9 +90,11 @@ data class StravaStickerOptions(
     val route: Boolean = true,
     /** With both graphs on: draw them as one sticker. */
     val combineGraphs: Boolean = false,
+    val title: Boolean = false,
+    val info: Boolean = false,
     val color: StickerColor = StickerColor.WHITE,
 ) {
-    val any: Boolean get() = stats || elevation || heartrate || route
+    val any: Boolean get() = stats || elevation || heartrate || route || title || info
 
     fun isOn(kind: StravaStickerKind): Boolean = when (kind) {
         StravaStickerKind.STATS -> stats
@@ -84,6 +102,11 @@ data class StravaStickerOptions(
         StravaStickerKind.HEARTRATE -> heartrate
         StravaStickerKind.ROUTE -> route
         StravaStickerKind.COMBINED -> elevation && heartrate && combineGraphs
+        StravaStickerKind.TITLE -> title
+        StravaStickerKind.INFO -> info
+        StravaStickerKind.PACE_CARD, StravaStickerKind.HEARTRATE_CARD, StravaStickerKind.ELEVATION_CARD,
+        StravaStickerKind.STATS_CARD,
+        -> false
     }
 
     fun toggled(kind: StravaStickerKind): StravaStickerOptions = when (kind) {
@@ -92,6 +115,12 @@ data class StravaStickerOptions(
         StravaStickerKind.HEARTRATE -> copy(heartrate = !heartrate)
         StravaStickerKind.ROUTE -> copy(route = !route)
         StravaStickerKind.COMBINED -> copy(combineGraphs = !combineGraphs)
+        StravaStickerKind.TITLE -> copy(title = !title)
+        StravaStickerKind.INFO -> copy(info = !info)
+        // Card stickers come from templates only.
+        StravaStickerKind.PACE_CARD, StravaStickerKind.HEARTRATE_CARD, StravaStickerKind.ELEVATION_CARD,
+        StravaStickerKind.STATS_CARD,
+        -> this
     }
 
     /** Stickers to make, in placement order (route, graphs, numbers). */
@@ -104,5 +133,7 @@ data class StravaStickerOptions(
             if (heartrate) add(StravaStickerKind.HEARTRATE)
         }
         if (stats) add(StravaStickerKind.STATS)
+        if (title) add(StravaStickerKind.TITLE)
+        if (info) add(StravaStickerKind.INFO)
     }
 }

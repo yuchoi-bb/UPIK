@@ -322,19 +322,19 @@ private fun ListContent(
                     )
                 }
             }
-            Text(
-                "숫자·그래프 색 (경로선은 Strava 주황색 그대로)",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StickerColor.entries.forEach { color ->
-                    FilterChip(
-                        selected = state.options.color == color,
-                        onClick = { onColor(color) },
-                        label = { Text(color.label) },
-                    )
-                }
+        }
+        Text(
+            "글자·그래프 색 (경로선은 Strava 주황색 그대로)",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StickerColor.entries.forEach { color ->
+                FilterChip(
+                    selected = state.options.color == color,
+                    onClick = { onColor(color) },
+                    label = { Text(color.label) },
+                )
             }
         }
         ErrorLine(state.error)

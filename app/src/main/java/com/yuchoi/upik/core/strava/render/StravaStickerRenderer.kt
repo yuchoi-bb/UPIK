@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import com.yuchoi.upik.core.strava.GraphMath
 import com.yuchoi.upik.core.strava.LatLng
 import com.yuchoi.upik.core.strava.Series
+import com.yuchoi.upik.core.strava.StatValue
 import com.yuchoi.upik.core.strava.StickerColor
 import com.yuchoi.upik.core.strava.StravaOrange
 import kotlin.math.ceil
@@ -202,6 +203,172 @@ object StravaStickerRenderer {
             canvas.drawText(text, x, baseline, paint)
         }
         return lineHeight
+    }
+
+    // ------------------------------------------------------------------ card look
+
+    /**
+     * Activity name centred on a wide transparent strip, so the text size stays the same
+     * whatever the name's length (long names shrink a little, then get "…").
+     */
+    fun title(text: String, color: StickerColor, width: Int = 1200): Bitmap {
+        val pad = 18f
+        val paint = textPaint(color, 54f, CAPTION_FACE, alpha = 255).apply { textAlign = Paint.Align.CENTER }
+        val maxWidth = width - pad * 2
+        while (paint.textSize > 36f && paint.measureText(text) > maxWidth) paint.textSize -= 2f
+        val shown = ellipsize(text, paint, maxWidth)
+        val fm = paint.fontMetrics
+        val bitmap = Bitmap.createBitmap(width, ceil(pad * 2 + fm.descent - fm.ascent).toInt(), Bitmap.Config.ARGB_8888)
+        Canvas(bitmap).drawText(shown, width / 2f, pad - fm.ascent, paint)
+        return bitmap
+    }
+
+    /** Two right-aligned lines (sport type, date); the text ends at the sticker's right edge. */
+    fun info(primary: String, secondary: String?, color: StickerColor, width: Int = 800): Bitmap {
+        val pad = 18f
+        val first = textPaint(color, 45f, CAPTION_FACE, alpha = 255).apply { textAlign = Paint.Align.RIGHT }
+        val second = textPaint(color, 42f, LABEL_FACE, alpha = 235).apply { textAlign = Paint.Align.RIGHT }
+        val maxWidth = width - pad * 2
+        val line1 = ellipsize(primary, first, maxWidth)
+        val line2 = secondary?.let { ellipsize(it, second, maxWidth) }
+        val f1 = first.fontMetrics
+        val f2 = second.fontMetrics
+        val h1 = f1.descent - f1.ascent
+        val gap = 12f
+        val h2 = if (line2 != null) gap + f2.descent - f2.ascent else 0f
+        val bitmap = Bitmap.createBitmap(width, ceil(pad * 2 + h1 + h2).toInt(), Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val right = width - pad
+        canvas.drawText(line1, right, pad - f1.ascent, first)
+        if (line2 != null) canvas.drawText(line2, right, pad + h1 + gap - f2.ascent, second)
+        return bitmap
+    }
+
+    /**
+     * Wide graph in the card look: area fading downwards, a scale with ticks on the right,
+     * "[name] [topLabel]" above it and [bottomLabel] below it. [series] is in display
+     * orientation (larger = higher) and is drawn within [yRange].
+     */
+    fun axisGraph(
+        series: Series,
+        name: String,
+        topLabel: String,
+        bottomLabel: String,
+        yRange: ClosedFloatingPointRange<Double>,
+        color: StickerColor,
+        width: Int = 1400,
+        height: Int = 400,
+    ): Bitmap {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val pad = 12f
+        val nameText = textPaint(color, 34f, CAPTION_FACE, alpha = 255).apply { textAlign = Paint.Align.RIGHT }
+        val valueText = textPaint(color, 34f, LABEL_FACE, alpha = 235).apply { textAlign = Paint.Align.RIGHT }
+        val fm = valueText.fontMetrics
+        val labelHeight = fm.descent - fm.ascent
+        val axisX = width - pad - 2f
+        val top = pad + labelHeight + 14f
+        val bottom = height - pad - labelHeight - 14f
+
+        canvas.drawText(topLabel, axisX, pad - fm.ascent, valueText)
+        canvas.drawText(name, axisX - valueText.measureText(topLabel) - 14f, pad - fm.ascent, nameText)
+        canvas.drawText(bottomLabel, axisX, bottom + 14f - fm.ascent, valueText)
+
+        // Scale on the right with four ticks.
+        val scale = strokePaint(color, 3f)
+        canvas.drawLine(axisX, top, axisX, bottom, scale)
+        for (i in 0..3) {
+            val y = top + (bottom - top) * i / 3f
+            canvas.drawLine(axisX - 16f, y, axisX, y, scale)
+        }
+
+        val areaRight = axisX - 40f
+        val pts = GraphMath.toPoints(series.xs, series.ys, pad, top, areaRight - pad, bottom - top, yRange = yRange)
+        if (pts.size < 4) return bitmap
+        // Values outside the scale (e.g. a long stop) stay on the frame.
+        var i = 1
+        while (i < pts.size) {
+            pts[i] = pts[i].coerceIn(top, bottom)
+            i += 2
+        }
+        val outline = polyline(pts)
+        val area = Path(outline).apply {
+            lineTo(pts[pts.size - 2], bottom)
+            lineTo(pts[0], bottom)
+            close()
+        }
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            shader = LinearGradient(
+                0f, top, 0f, bottom,
+                withAlpha(color.argb, 235), withAlpha(color.argb, 25),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawPath(area, fill)
+        canvas.drawPath(outline, strokePaint(color, 3f))
+        return bitmap
+    }
+
+    /**
+     * Full-width stats row in the card look: big value with a smaller unit, label below.
+     * The first column is left-aligned, the last right-aligned, the others centred.
+     */
+    fun statsRow(items: List<StatValue>, color: StickerColor, width: Int = 1400): Bitmap {
+        require(items.isNotEmpty()) { "no stats" }
+        val pad = 14f
+        val value = textPaint(color, 52f, CAPTION_FACE, alpha = 255)
+        val unit = textPaint(color, 36f, LABEL_FACE, alpha = 235)
+        val label = textPaint(color, 36f, LABEL_FACE, alpha = 225)
+        val unitGap = 10f
+        val minGap = 48f
+        val inner = width - pad * 2
+        fun valueWidth(s: StatValue): Float =
+            value.measureText(s.value) + if (s.unit.isEmpty()) 0f else unitGap + unit.measureText(s.unit)
+        fun needed(): Float = items.map { max(valueWidth(it), label.measureText(it.label)) }.sum() + minGap * (items.size - 1)
+        // Shrink everything together if the columns would touch.
+        while (value.textSize > 28f && needed() > inner) {
+            value.textSize *= 0.94f
+            unit.textSize *= 0.94f
+            label.textSize *= 0.94f
+        }
+        val vf = value.fontMetrics
+        val lf = label.fontMetrics
+        val valueHeight = vf.descent - vf.ascent
+        val gap = 4f
+        val height = ceil(pad * 2 + valueHeight + gap + lf.descent - lf.ascent).toInt()
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val valueBaseline = pad - vf.ascent
+        val labelBaseline = pad + valueHeight + gap - lf.ascent
+        val n = items.size
+        items.forEachIndexed { i, s ->
+            // 0 = block starts at x, 0.5 = centred on x, 1 = ends at x.
+            val anchor = when {
+                n == 1 -> 0.5f
+                i == 0 -> 0f
+                i == n - 1 -> 1f
+                else -> 0.5f
+            }
+            val x = pad + if (n == 1) inner / 2f else inner * i / (n - 1)
+            val vx = x - valueWidth(s) * anchor
+            canvas.drawText(s.value, vx, valueBaseline, value)
+            if (s.unit.isNotEmpty()) {
+                canvas.drawText(s.unit, vx + value.measureText(s.value) + unitGap, valueBaseline, unit)
+            }
+            canvas.drawText(s.label, x - label.measureText(s.label) * anchor, labelBaseline, label)
+        }
+        return bitmap
+    }
+
+    private fun ellipsize(text: String, paint: Paint, maxWidth: Float): String {
+        if (paint.measureText(text) <= maxWidth) return text
+        val dots = "…"
+        val dotsWidth = paint.measureText(dots)
+        var end = text.length
+        while (end > 1 && paint.measureText(text, 0, end) + dotsWidth > maxWidth) end--
+        if (end > 1 && Character.isHighSurrogate(text[end - 1])) end--
+        return text.substring(0, end).trimEnd() + dots
     }
 
     private fun polyline(pts: FloatArray) = Path().apply {

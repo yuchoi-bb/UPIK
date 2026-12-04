@@ -66,7 +66,7 @@ object StravaApi {
 
     fun streams(accessToken: String, activityId: Long): ActivityStreams {
         val url = "$API_BASE/activities/$activityId/streams" +
-            "?keys=time,distance,altitude,heartrate,latlng&key_by_type=true"
+            "?keys=time,distance,altitude,heartrate,latlng,velocity_smooth&key_by_type=true"
         return try {
             parseStreams(get(StravaStep.STREAMS, url, accessToken))
         } catch (e: StravaHttpException) {
@@ -231,5 +231,6 @@ internal fun parseStreams(json: String): ActivityStreams {
         altitude = doubles("altitude"),
         heartrate = heartrate,
         latlng = latlng,
+        velocity = doubles("velocity_smooth"),
     )
 }

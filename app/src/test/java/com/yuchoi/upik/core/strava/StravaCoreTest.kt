@@ -169,4 +169,75 @@ class StravaCoreTest {
         assertEquals(pts.first(), s.first())
         assertEquals(pts.last(), s.last())
     }
+
+    // ---- card look
+
+    @Test
+    fun cardStatsFollowTheReferenceLayout() {
+        // 8.19 km in 39:27 → 4:49 /km
+        val run = StravaFormat.cardStats(activity(distance = 8_190.0, moving = 2367))
+        assertEquals(
+            listOf(
+                StatValue("지속 시간", "39'27"),
+                StatValue("거리", "8.19", "km"),
+                StatValue("평균 페이스", "04'49", "/km"),
+            ),
+            run,
+        )
+        val long = StravaFormat.cardStats(activity(distance = 11_450.0, moving = 4400))
+        assertEquals("1:13'20", long[0].value)
+        val ride = StravaFormat.cardStats(activity(sport = "Ride", distance = 28_400.0, moving = 3600))
+        assertEquals(StatValue("평균 속도", "28.4", "km/h"), ride[2])
+        // No distance (gym class): duration with heart rate.
+        val gym = StravaFormat.cardStats(activity(sport = "Workout", distance = 0.0, moving = 3085))
+        assertEquals(
+            listOf(
+                StatValue("지속 시간", "51'25"),
+                StatValue("평균 심박수", "152", "bpm"),
+                StatValue("최고 심박수", "178", "bpm"),
+            ),
+            gym,
+        )
+    }
+
+    @Test
+    fun cardNumberStyle() {
+        assertEquals("04'49", StravaFormat.cardPace(289.4))
+        assertEquals("12'05", StravaFormat.cardPace(725.0))
+        assertEquals("00'00", StravaFormat.cardDuration(-5))
+        assertEquals("10:00'00", StravaFormat.cardDuration(36_000))
+    }
+
+    @Test
+    fun sportNamesAndDate() {
+        assertEquals("러닝", StravaFormat.sportLabel("Run"))
+        assertEquals("웨이트 트레이닝", StravaFormat.sportLabel("WeightTraining"))
+        assertEquals("Ice Hockey", StravaFormat.sportLabel("IceHockey"))
+        assertEquals("2025/02/18 19:39", StravaFormat.dateTime(LocalDateTime.of(2025, 2, 18, 19, 39)))
+    }
+
+    @Test
+    fun speedSeriesDropsStopsAndPrefersVelocityStream() {
+        val n = 100
+        val distance = DoubleArray(n) { it * 3.0 }
+        val time = IntArray(n) { it }
+        // 3 m/s with a stop (0 m/s) in the middle.
+        val velocity = DoubleArray(n) { if (it in 40..49) 0.0 else 3.0 }
+        val s = GraphMath.speedSeries(ActivityStreams(distance = distance, time = time, velocity = velocity))!!
+        assertTrue(s.ys.all { it in 2.99..3.01 })
+        // Without velocity_smooth: derived from distance/time.
+        val derived = GraphMath.speedSeries(ActivityStreams(distance = distance, time = time))!!
+        assertEquals(3.0, derived.ys[derived.ys.size / 2], 1e-9)
+        assertNull(GraphMath.speedSeries(ActivityStreams(time = time)))
+    }
+
+    @Test
+    fun fixedYRangeMapsToTheFrame() {
+        val pts = GraphMath.toPoints(
+            doubleArrayOf(0.0, 1.0), doubleArrayOf(60.0, 121.0), 0f, 0f, 100f, 50f,
+            yRange = 60.0..121.0,
+        )
+        assertEquals(50f, pts[1], 1e-4f) // minimum on the bottom edge
+        assertEquals(0f, pts[3], 1e-4f) // maximum on the top edge
+    }
 }
