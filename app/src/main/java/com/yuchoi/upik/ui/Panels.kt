@@ -77,6 +77,7 @@ import com.yuchoi.upik.data.StickerAsset
 import com.yuchoi.upik.editor.EditorState
 import com.yuchoi.upik.editor.EditorTool
 import com.yuchoi.upik.editor.EditorViewModel
+import com.yuchoi.upik.editor.StravaSession
 import com.yuchoi.upik.editor.UpscaleUiState
 import kotlin.math.abs
 import kotlin.math.max
@@ -89,6 +90,7 @@ fun ToolPanel(
     onImportSticker: () -> Unit,
     onImportCube: () -> Unit,
     onStrava: () -> Unit,
+    onCancelTemplate: () -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
         Box(Modifier.padding(vertical = 10.dp)) {
@@ -114,6 +116,9 @@ fun ToolPanel(
                     selectedWidth = state.selectedSticker?.transform?.widthFrac,
                     visibleWidth = state.crop?.width ?: 1f,
                     hasStravaStickers = state.stickers.any { it.stravaKind != null },
+                    session = state.stravaSession,
+                    onCancelSession = onCancelTemplate,
+                    onFinishSession = vm::finishStravaSession,
                     onSize = vm::setSelectedStickerSize,
                     onSaveTemplate = vm::saveStravaTemplate,
                     onImport = onImportSticker,
@@ -293,6 +298,9 @@ private fun StickerPanel(
     /** Width of the visible (cropped) area as a fraction of the photo; the slider works in it. */
     visibleWidth: Float,
     hasStravaStickers: Boolean,
+    session: StravaSession?,
+    onCancelSession: () -> Unit,
+    onFinishSession: () -> Unit,
     onSize: (Float) -> Unit,
     onSaveTemplate: (String) -> Unit,
     onImport: () -> Unit,
@@ -306,6 +314,28 @@ private fun StickerPanel(
     var pendingDelete by remember { mutableStateOf<StickerAsset?>(null) }
     var namingTemplate by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
+        if (session != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    session.templateName?.let { "템플릿 '$it' 적용 중" } ?: "Strava 스티커 추가됨",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onCancelSession) { Text("취소") }
+                TextButton(onClick = onFinishSession) {
+                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("완료")
+                }
+            }
+        }
         if (hasSelection && selectedWidth != null && visibleWidth > 0f) {
             ValueSlider(
                 label = "크기 (화면 폭 대비)",
@@ -333,13 +363,16 @@ private fun StickerPanel(
                     Text("삭제")
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = onDone) {
-                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("완료")
+                // While Strava stickers are pending, 완료 sits in the row above.
+                if (session == null) {
+                    TextButton(onClick = onDone) {
+                        Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("완료")
+                    }
                 }
             }
-        } else {
+        } else if (session == null) {
             HintText("탭해서 선택 · 드래그로 이동 · 모서리 핸들이나 두 손가락으로 크기 조절")
         }
         Spacer(Modifier.height(6.dp))

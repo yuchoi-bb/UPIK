@@ -15,6 +15,7 @@ import com.yuchoi.upik.core.resize.PixelSize
 import com.yuchoi.upik.core.resize.ResizeMath
 import com.yuchoi.upik.core.resize.ResizeSpec
 import com.yuchoi.upik.core.strava.StickerColor
+import com.yuchoi.upik.core.strava.StatsContent
 import com.yuchoi.upik.core.strava.StravaActivity
 import com.yuchoi.upik.core.strava.StravaStickerKind
 import com.yuchoi.upik.core.strava.StravaStickerOptions
@@ -39,9 +40,33 @@ data class PlacedSticker(
      * frame is moved or changed; other stickers stay on the photo.
      */
     val followsFrame: Boolean = false,
+    /** For stats stickers: what they show, so they can be laid out again when resized. */
+    val content: StatsContent? = null,
 ) {
     /** Height / width of the sticker image. */
     val aspect: Float get() = bitmap.height.toFloat() / bitmap.width.toFloat()
+
+    fun withBitmap(newBitmap: Bitmap, newContent: StatsContent?): PlacedSticker =
+        copy(bitmap = newBitmap, imageBitmap = newBitmap.asImageBitmap(), content = newContent)
+}
+
+/**
+ * Strava stickers just added (by a template or picked by hand). Until it is finished
+ * (완료, another tool, saving), Back / 취소 takes them off again and restores the crop.
+ */
+data class StravaSession(
+    val stickerIds: Set<Long>,
+    val templateName: String?,
+    val cropBefore: CropRect?,
+    val cropAspectBefore: CropAspect,
+    val resizeBefore: ResizeSpec,
+    /** The added stickers or the crop were changed since; cancelling asks first. */
+    val modified: Boolean = false,
+) {
+    fun touched(stickerId: Long?): StravaSession =
+        if (!modified && stickerId != null && stickerId in stickerIds) copy(modified = true) else this
+
+    fun changed(): StravaSession = if (modified) this else copy(modified = true)
 }
 
 data class UiMessage(
@@ -123,6 +148,7 @@ data class EditorState(
     val isSaving: Boolean = false,
     val message: UiMessage? = null,
     val strava: StravaUiState = StravaUiState(),
+    val stravaSession: StravaSession? = null,
     val upscale: UpscaleUiState = UpscaleUiState(),
     val updatePrompt: UpdatePrompt? = null,
     /** Version the user chose to skip while editing; cleared when the photo is closed. */

@@ -91,6 +91,9 @@ object StravaFormat {
         return items
     }
 
+    /** [statsItems] as values for the classic stats sticker (unit kept inside the value). */
+    fun statsValues(a: StravaActivity): List<StatValue> = statsItems(a).map { (label, value) -> StatValue(label, value) }
+
     /**
      * Stats for the card row (left / centre / right): duration, distance, average pace
      * (speed for rides). Activities without distance: duration, average and maximum heart rate.

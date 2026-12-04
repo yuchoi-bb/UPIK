@@ -119,7 +119,18 @@ fun EditorScreen(vm: EditorViewModel) {
     var showOriginal by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var showCloseDialog by remember { mutableStateOf(false) }
+    var confirmCancelTemplate by remember { mutableStateOf(false) }
     var showLicenses by remember { mutableStateOf(false) }
+
+    // Back / 취소 after adding Strava stickers takes them off again (asks first if they were
+    // already adjusted); the photo stays.
+    val cancelTemplate: () -> Unit = {
+        if (state.stravaSession?.modified == true) {
+            confirmCancelTemplate = true
+        } else {
+            vm.cancelStravaSession()
+        }
+    }
 
     LaunchedEffect(state.message) {
         val message = state.message ?: return@LaunchedEffect
@@ -135,7 +146,14 @@ fun EditorScreen(vm: EditorViewModel) {
         vm.consumeMessage(message.id)
     }
 
-    BackHandler(enabled = state.hasImage) { showCloseDialog = true }
+    // Back steps back one level: added Strava stickers → sticker selection → close the photo.
+    BackHandler(enabled = state.hasImage) {
+        when {
+            state.stravaSession != null -> cancelTemplate()
+            state.selectedStickerId != null -> vm.selectSticker(null)
+            else -> showCloseDialog = true
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -209,6 +227,7 @@ fun EditorScreen(vm: EditorViewModel) {
                         onImportSticker = { pickSticker.launch(arrayOf("image/png", "image/webp")) },
                         onImportCube = { pickCube.launch(arrayOf("*/*")) },
                         onStrava = vm::openStrava,
+                        onCancelTemplate = cancelTemplate,
                     )
                 }
             }
@@ -264,19 +283,36 @@ fun EditorScreen(vm: EditorViewModel) {
 
     if (showLicenses) LicensesDialog(onDismiss = { showLicenses = false })
 
+    if (confirmCancelTemplate) {
+        AlertDialog(
+            onDismissRequest = { confirmCancelTemplate = false },
+            title = { Text("템플릿을 취소할까요?") },
+            text = { Text("붙인 Strava 스티커를 떼고 자르기도 적용 전으로 돌려요. 사진은 그대로예요.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmCancelTemplate = false
+                    vm.cancelStravaSession()
+                }) { Text("템플릿 취소") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCancelTemplate = false }) { Text("계속 편집") }
+            },
+        )
+    }
+
     if (showCloseDialog) {
         AlertDialog(
             onDismissRequest = { showCloseDialog = false },
-            title = { Text("편집을 닫을까요?") },
+            title = { Text("사진을 닫을까요?") },
             text = { Text("저장하지 않은 편집 내용은 사라져요.") },
             confirmButton = {
                 TextButton(onClick = {
                     showCloseDialog = false
                     vm.closeImage()
-                }) { Text("닫기") }
+                }) { Text("사진 닫기", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { showCloseDialog = false }) { Text("취소") }
+                TextButton(onClick = { showCloseDialog = false }) { Text("계속 편집") }
             },
         )
     }

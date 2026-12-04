@@ -21,9 +21,12 @@ import com.yuchoi.upik.core.image.ExportFormat
 import com.yuchoi.upik.core.image.ImageRenderer
 import com.yuchoi.upik.core.resize.ResizeSpec
 import com.yuchoi.upik.core.strava.ActivityMatcher
+import com.yuchoi.upik.core.strava.ElasticStats
+import com.yuchoi.upik.core.strava.StatsContent
 import com.yuchoi.upik.core.strava.StickerColor
 import com.yuchoi.upik.core.strava.StravaStickerKind
 import com.yuchoi.upik.core.strava.render.StravaStickerBuilder
+import com.yuchoi.upik.core.strava.render.StravaStickerRenderer
 import com.yuchoi.upik.core.update.UpdateMath
 import com.yuchoi.upik.core.upscale.OnnxUpscaler
 import com.yuchoi.upik.data.LutRepository
@@ -42,6 +45,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import java.util.concurrent.atomic.AtomicLong
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
@@ -133,6 +137,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         crop = null,
                         upscale = UpscaleUiState(),
                         tool = EditorTool.FILTER,
+                        stravaSession = null,
                     )
                 }
                 buildThumbnails(_state.value.filters)
@@ -158,6 +163,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 filterThumbs = emptyMap(),
                 stickers = emptyList(),
                 selectedStickerId = null,
+                stravaSession = null,
                 upscale = UpscaleUiState(),
                 // A skipped update is offered again once editing is finished.
                 skippedUpdateVersion = null,
@@ -311,8 +317,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         it
                     }
                 },
+                stravaSession = s.stravaSession?.touched(s.selectedStickerId),
             )
         }
+        _state.value.selectedStickerId?.let { scheduleRelayout(it) }
     }
 
     fun toggleStravaSticker(kind: StravaStickerKind) = updateStrava { it.copy(options = it.options.toggled(kind)) }
@@ -370,11 +378,28 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         StickerSlot(kind, "strava:${activity.id}:${kind.name}", bitmap, defaultStravaTransform(kind))
                     }
                 }
-                if (slots.none { it.kind != null }) {
+                // Stats stickers are laid out for their slot width (wider = items further apart).
+                val laidOut: List<StickerSlot> = withContext(Dispatchers.Default) {
+                    slots.map { slot ->
+                        val content = slot.kind?.let { ElasticStats.contentFor(it, activity, color) }
+                        if (content == null) {
+                            slot
+                        } else {
+                            val width = slot.transform.widthFrac
+                            val bitmap = if (abs(width - content.width) < 1e-3f) {
+                                slot.bitmap
+                            } else {
+                                StravaStickerRenderer.elasticStats(content.copy(width = width), width)
+                            }
+                            slot.copy(bitmap = bitmap, content = content.copy(width = width))
+                        }
+                    }
+                }
+                if (laidOut.none { it.kind != null }) {
                     updateStrava { it.copy(stage = StravaStage.LIST, error = "만들 수 있는 스티커가 없어요$skippedNote") }
                     return@launch
                 }
-                val ids = slots.map { nextStickerId++ }
+                val ids = laidOut.map { nextStickerId++ }
                 templateRepo.lastUsedId = template?.id ?: TemplateRepository.MANUAL
                 _state.update { st ->
                     // A template with a crop format applies it first; positions are relative to it.
@@ -389,7 +414,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         cropAspect = wanted
                         if (resize == ResizeSpec.Original) resize = ResizeSpec.INSTAGRAM
                     }
-                    val placed = slots.mapIndexed { i, slot ->
+                    val placed = laidOut.mapIndexed { i, slot ->
                         val aspect = slot.bitmap.height.toFloat() / slot.bitmap.width
                         val t = slot.transform.copy(widthFrac = StravaTemplates.widthForSlot(slot.kind, slot.transform.widthFrac, aspect))
                         PlacedSticker(
@@ -400,6 +425,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             stravaKind = slot.kind,
                             stravaColor = if (slot.kind != null) color else null,
                             followsFrame = true,
+                            content = slot.content,
                         )
                     }
                     st.copy(
@@ -409,6 +435,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         stickers = keepInFrame(st.stickers, st.crop, crop) + placed,
                         selectedStickerId = placed.last().id,
                         tool = EditorTool.STICKER,
+                        stravaSession = StravaSession(
+                            stickerIds = placed.map { it.id }.toSet(),
+                            templateName = template?.name,
+                            cropBefore = st.crop,
+                            cropAspectBefore = st.cropAspect,
+                            resizeBefore = st.resize,
+                        ),
                         strava = st.strava.copy(visible = false, stage = StravaStage.LIST),
                         message = UiMessage(
                             "Strava 스티커 ${placed.count { it.stravaKind != null }}개를 붙였어요" +
@@ -429,12 +462,67 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** A sticker about to be placed: Strava [kind] (null for a PNG), crop-relative slot. */
-    private class StickerSlot(
+    private data class StickerSlot(
         val kind: StravaStickerKind?,
         val path: String,
         val bitmap: Bitmap,
         val transform: StickerTransform,
+        val content: StatsContent? = null,
     )
+
+    /**
+     * Back / 취소 after adding Strava stickers: takes them off again and restores the crop
+     * from before, keeping the photo and everything else; the template list opens again.
+     */
+    fun cancelStravaSession() {
+        _state.update { s ->
+            val session = s.stravaSession ?: return@update s
+            val remaining = s.stickers.filterNot { it.id in session.stickerIds }
+            s.copy(
+                stickers = keepInFrame(remaining, s.crop, session.cropBefore),
+                crop = session.cropBefore,
+                cropAspect = session.cropAspectBefore,
+                resize = session.resizeBefore,
+                selectedStickerId = null,
+                stravaSession = null,
+                strava = if (s.strava.activities.isNotEmpty()) {
+                    s.strava.copy(visible = true, stage = StravaStage.LIST, error = null)
+                } else {
+                    s.strava
+                },
+            )
+        }
+    }
+
+    /** 완료: keeps the added Strava stickers. */
+    fun finishStravaSession() {
+        _state.update { it.copy(stravaSession = null, selectedStickerId = null) }
+    }
+
+    private val relayoutJobs = HashMap<Long, Job>()
+
+    /**
+     * Lays a stats sticker out again for its current size: a bigger sticker gets slightly
+     * bigger text and much wider gaps. Keeps going while the size changes (pinch, handle).
+     */
+    private fun scheduleRelayout(id: Long) {
+        if (relayoutJobs[id]?.isActive == true) return
+        relayoutJobs[id] = viewModelScope.launch {
+            while (true) {
+                val s = _state.value
+                val sticker = s.stickers.firstOrNull { it.id == id } ?: break
+                val content = sticker.content ?: break
+                val width = sticker.transform.widthFrac / (s.crop?.width ?: 1f)
+                if (abs(width - content.width) < 0.002f) break
+                val next = content.copy(width = width)
+                val bitmap = withContext(Dispatchers.Default) { StravaStickerRenderer.elasticStats(next, width) }
+                _state.update { st ->
+                    st.copy(stickers = st.stickers.map { if (it.id == id) it.withBitmap(bitmap, next) else it })
+                }
+            }
+            relayoutJobs.remove(id)
+        }
+    }
 
     /** Blocking; call on Dispatchers.IO. */
     private fun loadStravaActivities() {
@@ -580,7 +668,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectTool(tool: EditorTool) {
         _state.update {
-            it.copy(tool = tool, selectedStickerId = if (tool == EditorTool.STICKER) it.selectedStickerId else null)
+            it.copy(
+                tool = tool,
+                selectedStickerId = if (tool == EditorTool.STICKER) it.selectedStickerId else null,
+                stravaSession = if (tool == EditorTool.STICKER) it.stravaSession else null,
+            )
         }
     }
 
@@ -716,8 +808,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         it
                     }
                 },
+                stravaSession = s.stravaSession?.touched(id),
             )
         }
+        if (zoom != 1f) scheduleRelayout(id)
     }
 
     fun flipSelectedSticker() {
@@ -726,13 +820,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 stickers = s.stickers.map {
                     if (it.id == s.selectedStickerId) it.copy(transform = it.transform.copy(flipped = !it.transform.flipped)) else it
                 },
+                stravaSession = s.stravaSession?.touched(s.selectedStickerId),
             )
         }
     }
 
     fun deleteSelectedSticker() {
         _state.update { s ->
-            s.copy(stickers = s.stickers.filterNot { it.id == s.selectedStickerId }, selectedStickerId = null)
+            s.copy(
+                stickers = s.stickers.filterNot { it.id == s.selectedStickerId },
+                selectedStickerId = null,
+                stravaSession = s.stravaSession?.touched(s.selectedStickerId),
+            )
         }
     }
 
@@ -824,6 +923,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     crop = null,
                     resize = if (s.resize == ResizeSpec.INSTAGRAM) ResizeSpec.Original else s.resize,
                     stickers = keepInFrame(s.stickers, s.crop, null),
+                    stravaSession = s.stravaSession?.changed(),
                 )
             } else {
                 val crop = CropMath.initial(src.width, src.height, ratio)
@@ -832,6 +932,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     crop = crop,
                     resize = if (s.resize == ResizeSpec.Original) ResizeSpec.INSTAGRAM else s.resize,
                     stickers = keepInFrame(s.stickers, s.crop, crop),
+                    stravaSession = s.stravaSession?.changed(),
                 )
             }
         }
@@ -845,7 +946,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val src = s.source ?: return@update s
             var next = CropMath.move(crop, dx, dy)
             if (zoom != 1f) next = CropMath.scale(next, zoom, src.width, src.height, ratio)
-            s.copy(crop = next, stickers = keepInFrame(s.stickers, crop, next))
+            s.copy(crop = next, stickers = keepInFrame(s.stickers, crop, next), stravaSession = s.stravaSession?.changed())
         }
     }
 
@@ -877,7 +978,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val s = _state.value
         val source = s.source ?: return
         if (s.isSaving || s.upscale.running) return
-        _state.update { it.copy(isSaving = true) }
+        _state.update { it.copy(isSaving = true, stravaSession = null) }
         viewModelScope.launch {
             try {
                 val uri = withContext(Dispatchers.Default) {

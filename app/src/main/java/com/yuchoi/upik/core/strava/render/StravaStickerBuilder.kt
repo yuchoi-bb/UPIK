@@ -2,6 +2,7 @@ package com.yuchoi.upik.core.strava.render
 
 import android.graphics.Bitmap
 import com.yuchoi.upik.core.strava.ActivityStreams
+import com.yuchoi.upik.core.strava.ElasticStats
 import com.yuchoi.upik.core.strava.GraphMath
 import com.yuchoi.upik.core.strava.Series
 import com.yuchoi.upik.core.strava.SportKind
@@ -123,8 +124,10 @@ object StravaStickerBuilder {
                         else -> null
                     }
                 }
-                StravaStickerKind.STATS ->
-                    StravaStickerRenderer.stats(StravaFormat.statsItems(activity), color)
+                StravaStickerKind.STATS, StravaStickerKind.STATS_CARD -> {
+                    val content = ElasticStats.contentFor(kind, activity, color)
+                    content?.let { StravaStickerRenderer.elasticStats(it, it.width) }
+                }
                 StravaStickerKind.TITLE ->
                     StravaStickerRenderer.title(activity.name.ifBlank { StravaFormat.sportLabel(activity.sportType) }, color)
                 StravaStickerKind.INFO -> StravaStickerRenderer.info(
@@ -139,8 +142,6 @@ object StravaStickerBuilder {
                     listOf(StravaStickerKind.HEARTRATE_CARD, StravaStickerKind.PACE_CARD, StravaStickerKind.ELEVATION_CARD),
                 )
                 StravaStickerKind.ELEVATION_CARD -> elevationCard()
-                StravaStickerKind.STATS_CARD ->
-                    StravaStickerRenderer.statsRow(StravaFormat.cardStats(activity), color)
             }
             if (bitmap != null) made += kind to bitmap else skipped += kind
         }

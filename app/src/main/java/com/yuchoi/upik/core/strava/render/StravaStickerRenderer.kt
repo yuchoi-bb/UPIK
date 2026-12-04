@@ -9,8 +9,10 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import com.yuchoi.upik.core.strava.GraphMath
 import com.yuchoi.upik.core.strava.LatLng
+import com.yuchoi.upik.core.strava.ElasticStats
 import com.yuchoi.upik.core.strava.Series
 import com.yuchoi.upik.core.strava.StatValue
+import com.yuchoi.upik.core.strava.StatsContent
 import com.yuchoi.upik.core.strava.StickerColor
 import com.yuchoi.upik.core.strava.StravaOrange
 import kotlin.math.ceil
@@ -26,29 +28,56 @@ object StravaStickerRenderer {
     private val VALUE_FACE: Typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
     private val CAPTION_FACE: Typeface = Typeface.create("sans-serif", Typeface.BOLD)
 
-    /** Numbers sticker: one column per item, small label above a large value. */
-    fun stats(items: List<Pair<String, String>>, color: StickerColor): Bitmap {
+    /**
+     * Numbers sticker: one column per item, small label above a large value. With [width]
+     * the columns are spread edge to edge over that many pixels (shrinking the text only if
+     * they don't fit); without it they sit at a fixed gap. [scale] multiplies the text size.
+     */
+    fun stats(items: List<StatValue>, color: StickerColor, width: Int? = null, scale: Float = 1f): Bitmap {
         require(items.isNotEmpty()) { "no stats" }
-        val label = textPaint(color, 46f, LABEL_FACE, alpha = 215)
-        val value = textPaint(color, 112f, VALUE_FACE, alpha = 255)
-        val pad = 28f
-        val gap = 84f
+        val label = textPaint(color, 46f * scale, LABEL_FACE, alpha = 215)
+        val value = textPaint(color, 112f * scale, VALUE_FACE, alpha = 255)
+        var s = scale
+        fun text(item: StatValue) = if (item.unit.isEmpty()) item.value else "${item.value} ${item.unit}"
+        fun columns() = items.map { max(label.measureText(it.label), value.measureText(text(it))) }
+        val n = items.size
+        if (width != null) {
+            while (s > 0.2f && columns().sum() + 24f * s * (n - 1) + 56f * s > width) {
+                s *= 0.95f
+                label.textSize = 46f * s
+                value.textSize = 112f * s
+            }
+        }
+        val pad = 28f * s
+        val cols = columns()
+        val canvasWidth = width ?: ceil(cols.sum() + 84f * s * (n - 1) + pad * 2).toInt()
+        val gap = if (n < 2) 0f else (canvasWidth - pad * 2 - cols.sum()) / (n - 1)
         val lm = label.fontMetrics
         val vm = value.fontMetrics
         val labelHeight = lm.descent - lm.ascent
         val valueHeight = vm.descent - vm.ascent
-        val widths = items.map { (l, v) -> max(label.measureText(l), value.measureText(v)) }
-        val width = ceil(widths.sum() + gap * (items.size - 1) + pad * 2).toInt()
-        val height = ceil(pad * 2 + labelHeight + 6f + valueHeight).toInt()
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val height = ceil(pad * 2 + labelHeight + 6f * s + valueHeight).toInt()
+        val bitmap = Bitmap.createBitmap(canvasWidth, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        var x = pad
-        items.forEachIndexed { i, (l, v) ->
-            canvas.drawText(l, x, pad - lm.ascent, label)
-            canvas.drawText(v, x, pad + labelHeight + 6f - vm.ascent, value)
-            x += widths[i] + gap
+        // A single item is centred; several are spread from edge to edge.
+        var x = if (n == 1) (canvasWidth - cols[0]) / 2f else pad
+        items.forEachIndexed { i, item ->
+            canvas.drawText(item.label, x, pad - lm.ascent, label)
+            canvas.drawText(text(item), x, pad + labelHeight + 6f * s - vm.ascent, value)
+            x += cols[i] + gap
         }
         return bitmap
+    }
+
+    /** A stats sticker laid out for [width] (fraction of the visible width). */
+    fun elasticStats(content: StatsContent, width: Float): Bitmap {
+        val canvas = ElasticStats.canvasWidth(content.card, width)
+        val scale = ElasticStats.textScale(content.card, width)
+        return if (content.card) {
+            statsRow(content.items, content.color, canvas, scale)
+        } else {
+            stats(content.items, content.color, canvas, scale)
+        }
     }
 
     /** Area graph (elevation / heart rate) with an optional caption above it. */
@@ -314,20 +343,20 @@ object StravaStickerRenderer {
      * Full-width stats row in the card look: big value with a smaller unit, label below.
      * The first column is left-aligned, the last right-aligned, the others centred.
      */
-    fun statsRow(items: List<StatValue>, color: StickerColor, width: Int = 1400): Bitmap {
+    fun statsRow(items: List<StatValue>, color: StickerColor, width: Int = 1400, scale: Float = 1f): Bitmap {
         require(items.isNotEmpty()) { "no stats" }
-        val pad = 14f
-        val value = textPaint(color, 52f, CAPTION_FACE, alpha = 255)
-        val unit = textPaint(color, 36f, LABEL_FACE, alpha = 235)
-        val label = textPaint(color, 36f, LABEL_FACE, alpha = 225)
-        val unitGap = 10f
-        val minGap = 48f
+        val pad = 14f * scale
+        val value = textPaint(color, 52f * scale, CAPTION_FACE, alpha = 255)
+        val unit = textPaint(color, 36f * scale, LABEL_FACE, alpha = 235)
+        val label = textPaint(color, 36f * scale, LABEL_FACE, alpha = 225)
+        val unitGap = 10f * scale
+        val minGap = 48f * scale
         val inner = width - pad * 2
         fun valueWidth(s: StatValue): Float =
             value.measureText(s.value) + if (s.unit.isEmpty()) 0f else unitGap + unit.measureText(s.unit)
         fun needed(): Float = items.map { max(valueWidth(it), label.measureText(it.label)) }.sum() + minGap * (items.size - 1)
         // Shrink everything together if the columns would touch.
-        while (value.textSize > 28f && needed() > inner) {
+        while (value.textSize > 12f && needed() > inner) {
             value.textSize *= 0.94f
             unit.textSize *= 0.94f
             label.textSize *= 0.94f
@@ -335,7 +364,7 @@ object StravaStickerRenderer {
         val vf = value.fontMetrics
         val lf = label.fontMetrics
         val valueHeight = vf.descent - vf.ascent
-        val gap = 4f
+        val gap = 4f * scale
         val height = ceil(pad * 2 + valueHeight + gap + lf.descent - lf.ascent).toInt()
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
