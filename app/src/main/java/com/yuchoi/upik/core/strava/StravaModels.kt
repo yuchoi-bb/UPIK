@@ -59,6 +59,9 @@ enum class StravaStickerKind(val label: String, val needsStreams: Boolean) {
     HEARTRATE("심박", true),
     ROUTE("경로", true),
 
+    /** Pace over time (speed for rides), faster = higher. */
+    PACE("페이스", true),
+
     /** Elevation (area) and heart rate (line) in one graph sticker. */
     COMBINED("고도+심박", true),
 
@@ -79,7 +82,7 @@ enum class StravaStickerKind(val label: String, val needsStreams: Boolean) {
 
     companion object {
         /** Kinds the user picks individually (COMBINED comes from the "한 장으로" switch). */
-        val selectable: List<StravaStickerKind> = listOf(ROUTE, ELEVATION, HEARTRATE, STATS, TITLE, INFO)
+        val selectable: List<StravaStickerKind> = listOf(ROUTE, ELEVATION, HEARTRATE, PACE, STATS, TITLE, INFO)
     }
 }
 
@@ -92,9 +95,10 @@ data class StravaStickerOptions(
     val combineGraphs: Boolean = false,
     val title: Boolean = false,
     val info: Boolean = false,
+    val pace: Boolean = false,
     val color: StickerColor = StickerColor.WHITE,
 ) {
-    val any: Boolean get() = stats || elevation || heartrate || route || title || info
+    val any: Boolean get() = stats || elevation || heartrate || route || title || info || pace
 
     fun isOn(kind: StravaStickerKind): Boolean = when (kind) {
         StravaStickerKind.STATS -> stats
@@ -104,6 +108,7 @@ data class StravaStickerOptions(
         StravaStickerKind.COMBINED -> elevation && heartrate && combineGraphs
         StravaStickerKind.TITLE -> title
         StravaStickerKind.INFO -> info
+        StravaStickerKind.PACE -> pace
         StravaStickerKind.PACE_CARD, StravaStickerKind.HEARTRATE_CARD, StravaStickerKind.ELEVATION_CARD,
         StravaStickerKind.STATS_CARD,
         -> false
@@ -117,6 +122,7 @@ data class StravaStickerOptions(
         StravaStickerKind.COMBINED -> copy(combineGraphs = !combineGraphs)
         StravaStickerKind.TITLE -> copy(title = !title)
         StravaStickerKind.INFO -> copy(info = !info)
+        StravaStickerKind.PACE -> copy(pace = !pace)
         // Card stickers come from templates only.
         StravaStickerKind.PACE_CARD, StravaStickerKind.HEARTRATE_CARD, StravaStickerKind.ELEVATION_CARD,
         StravaStickerKind.STATS_CARD,
@@ -132,6 +138,7 @@ data class StravaStickerOptions(
             if (elevation) add(StravaStickerKind.ELEVATION)
             if (heartrate) add(StravaStickerKind.HEARTRATE)
         }
+        if (pace) add(StravaStickerKind.PACE)
         if (stats) add(StravaStickerKind.STATS)
         if (title) add(StravaStickerKind.TITLE)
         if (info) add(StravaStickerKind.INFO)

@@ -80,13 +80,17 @@ object StravaStickerRenderer {
         }
     }
 
-    /** Area graph (elevation / heart rate) with an optional caption above it. */
+    /**
+     * Area graph (elevation / heart rate / pace) with an optional caption above it. With
+     * [yRange] the series is drawn on that fixed scale (values outside stay on the frame).
+     */
     fun graph(
         series: Series,
         caption: String?,
         color: StickerColor,
         width: Int = 1200,
         height: Int = 440,
+        yRange: ClosedFloatingPointRange<Double>? = null,
     ): Bitmap {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -99,8 +103,9 @@ object StravaStickerRenderer {
             top += (fm.descent - fm.ascent) + 18f
         }
         val bottom = height - pad
-        val pts = GraphMath.toPoints(series.xs, series.ys, pad, top, width - 2 * pad, bottom - top)
+        val pts = GraphMath.toPoints(series.xs, series.ys, pad, top, width - 2 * pad, bottom - top, yRange = yRange)
         if (pts.size < 4) return bitmap
+        clampY(pts, top, bottom)
 
         val line = Path().apply {
             moveTo(pts[0], pts[1])
@@ -124,8 +129,17 @@ object StravaStickerRenderer {
             )
         }
         canvas.drawPath(area, fill)
-        canvas.drawPath(line, strokePaint(color, 8f))
+        canvas.drawPath(line, strokePaint(color, 6f))
         return bitmap
+    }
+
+    /** Keeps the y of x,y pairs inside [top]..[bottom]. */
+    private fun clampY(pts: FloatArray, top: Float, bottom: Float) {
+        var i = 1
+        while (i < pts.size) {
+            pts[i] = pts[i].coerceIn(top, bottom)
+            i += 2
+        }
     }
 
     /**
@@ -140,6 +154,7 @@ object StravaStickerRenderer {
         color: StickerColor,
         width: Int = 1200,
         height: Int = 480,
+        elevationRange: ClosedFloatingPointRange<Double>? = null,
     ): Bitmap {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -150,7 +165,10 @@ object StravaStickerRenderer {
         }
         val bottom = height - pad
         val range = GraphMath.sharedRange(elevation, heartrate)
-        val areaPts = GraphMath.toPoints(elevation.xs, elevation.ys, pad, top, width - 2 * pad, bottom - top, xRange = range)
+        val areaPts = GraphMath.toPoints(
+            elevation.xs, elevation.ys, pad, top, width - 2 * pad, bottom - top,
+            xRange = range, yRange = elevationRange,
+        )
         val linePts = GraphMath.toPoints(
             heartrate.xs, heartrate.ys, pad, top, width - 2 * pad, bottom - top,
             padFraction = 0.12, xRange = range,
@@ -173,7 +191,7 @@ object StravaStickerRenderer {
             canvas.drawPath(area, fill)
             canvas.drawPath(outline, strokePaint(color, 3f).apply { alpha = 150 })
         }
-        if (linePts.size >= 4) canvas.drawPath(polyline(linePts), strokePaint(color, 8f))
+        if (linePts.size >= 4) canvas.drawPath(polyline(linePts), strokePaint(color, 6f))
         return bitmap
     }
 
@@ -315,11 +333,7 @@ object StravaStickerRenderer {
         val pts = GraphMath.toPoints(series.xs, series.ys, pad, top, areaRight - pad, bottom - top, yRange = yRange)
         if (pts.size < 4) return bitmap
         // Values outside the scale (e.g. a long stop) stay on the frame.
-        var i = 1
-        while (i < pts.size) {
-            pts[i] = pts[i].coerceIn(top, bottom)
-            i += 2
-        }
+        clampY(pts, top, bottom)
         val outline = polyline(pts)
         val area = Path(outline).apply {
             lineTo(pts[pts.size - 2], bottom)

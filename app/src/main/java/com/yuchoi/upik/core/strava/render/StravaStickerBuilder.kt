@@ -20,6 +20,16 @@ class StravaStickerResult(
     val skipped: List<StravaStickerKind>,
 )
 
+/** A pace (or speed) graph ready to draw: series on its scale, scale labels, caption. */
+private class PaceView(
+    val series: Series,
+    val range: ClosedFloatingPointRange<Double>,
+    val name: String,
+    val topLabel: String,
+    val bottomLabel: String,
+    val caption: String,
+)
+
 object StravaStickerBuilder {
 
     /** Renders [kinds] (route always in Strava orange; the rest in [color]). */
@@ -34,7 +44,51 @@ object StravaStickerBuilder {
         val elevation by lazy { streams?.let { GraphMath.elevationSeries(it) } }
         val heartrate by lazy { streams?.let { GraphMath.heartrateSeries(it) } }
         val speed by lazy { streams?.let { GraphMath.speedSeries(it) } }
+        val rawSpeed by lazy { streams?.let { GraphMath.rawSpeed(it) } }
         val sport = StravaFormat.kindOf(activity.sportType)
+
+        /**
+         * Pace over time (faster = higher; stops sit on the floor like in Strava's chart),
+         * or speed for rides: series on its scale, labels and caption.
+         */
+        fun paceView(): PaceView? {
+            val v = speed ?: return null
+            val raw = rawSpeed ?: return null
+            if (sport == SportKind.RIDE) {
+                val top = raw.max() * 3.6
+                if (top <= 0.0) return null
+                fun kmh(x: Double) = String.format(Locale.US, "%.1f", x)
+                val avg = if (activity.movingTimeSec > 0) activity.distanceMeters / activity.movingTimeSec * 3.6 else null
+                return PaceView(
+                    series = Series(v.xs, DoubleArray(v.ys.size) { v.ys[it] * 3.6 }),
+                    range = 0.0..top,
+                    name = "속도",
+                    topLabel = "${kmh(top)} km/h",
+                    bottomLabel = "0 km/h",
+                    caption = "속도 " + listOfNotNull(avg?.let { "평균 ${kmh(it)}" }, "최고 ${kmh(top)} km/h").joinToString(" · "),
+                )
+            }
+            val unit = if (sport == SportKind.SWIM) 100.0 else 1000.0
+            val suffix = if (sport == SportKind.SWIM) "/100m" else "/km"
+            val average = if (activity.distanceMeters > 0 && activity.movingTimeSec > 0) {
+                activity.movingTimeSec / (activity.distanceMeters / unit)
+            } else {
+                null
+            }
+            val scale = GraphMath.paceScale(raw, unit, average) ?: return null
+            return PaceView(
+                // Negative pace: faster (smaller) is higher.
+                series = Series(v.xs, DoubleArray(v.ys.size) { -GraphMath.paceOnScale(v.ys[it], unit, scale) }),
+                range = -scale.slowest..-scale.fastest,
+                name = "페이스",
+                topLabel = "${StravaFormat.cardPace(scale.fastest)} $suffix",
+                bottomLabel = "${StravaFormat.cardPace(scale.slowest)} $suffix",
+                caption = "페이스 " + listOfNotNull(
+                    average?.let { "평균 ${StravaFormat.paceValue(it)}" },
+                    "최고 ${StravaFormat.paceValue(scale.fastest)} $suffix",
+                ).joinToString(" · "),
+            )
+        }
 
         fun heartrateCaption(): String? {
             val hr = heartrate ?: return null
@@ -58,34 +112,15 @@ object StravaStickerBuilder {
 
         fun elevationCard(): Bitmap? {
             val series = elevation ?: return null
-            val raw = streams?.altitude
-            val lo = raw?.minOrNull() ?: series.ys.min()
-            val hi = raw?.maxOrNull() ?: series.ys.max()
+            // Flat runs keep a minimum scale so they don't look hilly.
+            val range = GraphMath.elevationRange(series)
             return StravaStickerRenderer.axisGraph(
-                series, "고도", "${hi.roundToInt()} m", "${lo.roundToInt()} m", lo..hi, color,
+                series, "고도", "${range.endInclusive.roundToInt()} m", "${range.start.roundToInt()} m", range, color,
             )
         }
 
-        /** Pace (faster = higher) for runs/walks/swims, speed for rides. */
-        fun paceCard(): Bitmap? {
-            val v = speed ?: return null
-            val vMin = v.ys.min()
-            val vMax = v.ys.max()
-            if (sport == SportKind.RIDE) {
-                fun kmh(x: Double) = String.format(Locale.US, "%.1f km/h", x * 3.6)
-                return StravaStickerRenderer.axisGraph(v, "속도", kmh(vMax), kmh(vMin), vMin..vMax, color)
-            }
-            val unit = if (sport == SportKind.SWIM) 100.0 else 1000.0
-            val suffix = if (sport == SportKind.SWIM) "/100m" else "/km"
-            // Plot negative pace so that faster (smaller) pace is higher.
-            val pace = Series(v.xs, DoubleArray(v.ys.size) { -unit / v.ys[it] })
-            val fastest = unit / vMax
-            val slowest = unit / vMin
-            return StravaStickerRenderer.axisGraph(
-                pace, "페이스",
-                "${StravaFormat.cardPace(fastest)} $suffix", "${StravaFormat.cardPace(slowest)} $suffix",
-                -slowest..-fastest, color,
-            )
+        fun paceCard(): Bitmap? = paceView()?.let {
+            StravaStickerRenderer.axisGraph(it.series, it.name, it.topLabel, it.bottomLabel, it.range, color)
         }
 
         /** A card graph slot falls back to another card graph the activity has data for. */
@@ -107,8 +142,13 @@ object StravaStickerBuilder {
             val bitmap: Bitmap? = when (kind) {
                 StravaStickerKind.ROUTE ->
                     GraphMath.routePoints(streams, activity.summaryPolyline)?.let { StravaStickerRenderer.route(it) }
-                StravaStickerKind.ELEVATION ->
-                    elevation?.let { StravaStickerRenderer.graph(it, StravaFormat.elevationCaption(activity), color) }
+                StravaStickerKind.ELEVATION -> elevation?.let {
+                    StravaStickerRenderer.graph(
+                        it, StravaFormat.elevationCaption(activity), color, yRange = GraphMath.elevationRange(it),
+                    )
+                }
+                StravaStickerKind.PACE ->
+                    paceView()?.let { StravaStickerRenderer.graph(it.series, it.caption, color, yRange = it.range) }
                 StravaStickerKind.HEARTRATE ->
                     heartrate?.let { StravaStickerRenderer.graph(it, heartrateCaption(), color) }
                 StravaStickerKind.COMBINED -> {
@@ -117,9 +157,12 @@ object StravaStickerBuilder {
                     when {
                         e != null && h != null -> StravaStickerRenderer.combinedGraph(
                             e, h, StravaFormat.elevationCaption(activity), heartrateCaption(), color,
+                            elevationRange = GraphMath.elevationRange(e),
                         )
                         // Only one series available: still fill the slot with that graph.
-                        e != null -> StravaStickerRenderer.graph(e, StravaFormat.elevationCaption(activity), color)
+                        e != null -> StravaStickerRenderer.graph(
+                            e, StravaFormat.elevationCaption(activity), color, yRange = GraphMath.elevationRange(e),
+                        )
                         h != null -> StravaStickerRenderer.graph(h, heartrateCaption(), color)
                         else -> null
                     }

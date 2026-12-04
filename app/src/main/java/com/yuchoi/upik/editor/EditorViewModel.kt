@@ -595,6 +595,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         StravaStickerKind.ELEVATION -> StickerTransform(cx = 0.5f, cy = 0.56f, widthFrac = 0.62f)
         StravaStickerKind.HEARTRATE -> StickerTransform(cx = 0.5f, cy = 0.73f, widthFrac = 0.62f)
         StravaStickerKind.COMBINED -> StickerTransform(cx = 0.5f, cy = 0.66f, widthFrac = 0.8f)
+        StravaStickerKind.PACE -> StickerTransform(cx = 0.5f, cy = 0.39f, widthFrac = 0.62f)
         StravaStickerKind.TITLE -> StickerTransform(cx = 0.5f, cy = 0.07f, widthFrac = 0.9f)
         StravaStickerKind.INFO -> StickerTransform(cx = 0.739f, cy = 0.42f, widthFrac = 0.5f)
         StravaStickerKind.PACE_CARD, StravaStickerKind.HEARTRATE_CARD, StravaStickerKind.ELEVATION_CARD ->

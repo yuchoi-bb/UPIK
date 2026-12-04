@@ -134,6 +134,12 @@ object StravaFormat {
         }
     }
 
+    /** Pace value from seconds per km (or per 100 m), classic style: "5:24". */
+    fun paceValue(secondsPerUnit: Double): String {
+        val total = secondsPerUnit.roundToInt().coerceAtLeast(0)
+        return String.format(Locale.US, "%d:%02d", total / 60, total % 60)
+    }
+
     /** Card style pace from seconds per km (or per 100 m): "04'49". */
     fun cardPace(secondsPerUnit: Double): String {
         val total = secondsPerUnit.roundToInt().coerceAtLeast(0)

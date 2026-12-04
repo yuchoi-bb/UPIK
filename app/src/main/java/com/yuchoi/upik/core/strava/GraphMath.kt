@@ -14,7 +14,8 @@ class Series(val xs: DoubleArray, val ys: DoubleArray)
 /** Geometry helpers for the elevation/heart-rate graphs and the route sticker. */
 object GraphMath {
 
-    const val GRAPH_POINTS = 240
+    /** Points per graph: enough to keep interval peaks (≈ 2 px each on the sticker). */
+    const val GRAPH_POINTS = 600
 
     /** Averages consecutive samples into at most [buckets] points. */
     fun downsample(xs: DoubleArray, ys: DoubleArray, buckets: Int): Series {
@@ -151,47 +152,59 @@ object GraphMath {
     fun sharedRange(a: Series, b: Series): ClosedFloatingPointRange<Double> =
         min(a.xs.min(), b.xs.min())..max(a.xs.max(), b.xs.max())
 
-    /** Elevation profile over distance (falls back to sample index). */
+    /** Graph x-axis: elapsed seconds like Strava's charts, else distance, else sample index. */
+    fun timeAxis(streams: ActivityStreams, n: Int): DoubleArray =
+        streams.time?.takeIf { it.size == n }?.let { t -> DoubleArray(n) { t[it].toDouble() } }
+            ?: streams.distance?.takeIf { it.size == n }
+            ?: DoubleArray(n) { it.toDouble() }
+
+    /** Elevation over time (lightly smoothed against GPS/barometer noise). */
     fun elevationSeries(streams: ActivityStreams): Series? {
         val alt = streams.altitude ?: return null
         if (alt.size < 2) return null
-        val xs = streams.distance?.takeIf { it.size == alt.size } ?: DoubleArray(alt.size) { it.toDouble() }
-        val d = downsample(xs, alt, GRAPH_POINTS)
-        return Series(d.xs, movingAverage(d.ys, 3))
+        val d = downsample(timeAxis(streams, alt.size), alt, GRAPH_POINTS)
+        return Series(d.xs, movingAverage(d.ys, 5))
     }
 
-    /** Heart rate over distance/time, dropping sensor dropouts (0 bpm). */
+    /** Minimum height of the elevation scale (m), so a flat run doesn't look hilly. */
+    const val MIN_ELEVATION_SPAN = 20.0
+
+    /** Elevation scale: the data range, widened around its middle to [MIN_ELEVATION_SPAN]. */
+    fun elevationRange(series: Series): ClosedFloatingPointRange<Double> {
+        val lo = series.ys.min()
+        val hi = series.ys.max()
+        if (hi - lo >= MIN_ELEVATION_SPAN) return lo..hi
+        val mid = (lo + hi) / 2
+        return (mid - MIN_ELEVATION_SPAN / 2)..(mid + MIN_ELEVATION_SPAN / 2)
+    }
+
+    /** Heart rate over time, dropping sensor dropouts (0 bpm); keeps interval peaks. */
     fun heartrateSeries(streams: ActivityStreams): Series? {
         val hr = streams.heartrate ?: return null
-        val base: DoubleArray = streams.distance?.takeIf { it.size == hr.size }
-            ?: streams.time?.takeIf { it.size == hr.size }?.let { t -> DoubleArray(t.size) { t[it].toDouble() } }
-            ?: DoubleArray(hr.size) { it.toDouble() }
+        val base = timeAxis(streams, hr.size)
         val keep = hr.indices.filter { hr[it] > 0 }
         if (keep.size < 2) return null
         val xs = DoubleArray(keep.size) { base[keep[it]] }
         val ys = DoubleArray(keep.size) { hr[keep[it]].toDouble() }
         val d = downsample(xs, ys, GRAPH_POINTS)
-        return Series(d.xs, movingAverage(d.ys, 7))
+        return Series(d.xs, movingAverage(d.ys, 3))
     }
 
-    /** Below this (m/s, ≈ 20:50 /km) a sample counts as stopped and is left out of pace graphs. */
+    /** Below this (m/s, ≈ 20:50 /km) a sample counts as stopped. */
     const val MIN_MOVING_SPEED = 0.8
 
+    /** Strava's velocity_smooth (m/s), else speed derived from the distance and time streams. */
+    fun rawSpeed(streams: ActivityStreams): DoubleArray? =
+        streams.velocity?.takeIf { it.size >= 2 } ?: deriveSpeed(streams)
+
     /**
-     * Moving speed (m/s) over distance, smoothed; stops are left out. Uses Strava's
-     * velocity_smooth stream, else speed derived from the distance and time streams.
+     * Speed (m/s) over time for pace/speed graphs, lightly smoothed. Stops stay in (≈ 0),
+     * so rests show as drops like in Strava's own chart.
      */
     fun speedSeries(streams: ActivityStreams): Series? {
-        val v = streams.velocity?.takeIf { it.size >= 2 } ?: deriveSpeed(streams) ?: return null
-        val base: DoubleArray = streams.distance?.takeIf { it.size == v.size }
-            ?: streams.time?.takeIf { it.size == v.size }?.let { t -> DoubleArray(t.size) { t[it].toDouble() } }
-            ?: DoubleArray(v.size) { it.toDouble() }
-        val keep = v.indices.filter { v[it] >= MIN_MOVING_SPEED }
-        if (keep.size < 2) return null
-        val xs = DoubleArray(keep.size) { base[keep[it]] }
-        val ys = DoubleArray(keep.size) { v[keep[it]] }
-        val d = downsample(xs, ys, GRAPH_POINTS)
-        return Series(d.xs, movingAverage(d.ys, 7))
+        val v = rawSpeed(streams) ?: return null
+        val d = downsample(timeAxis(streams, v.size), v, GRAPH_POINTS)
+        return Series(d.xs, movingAverage(d.ys, 3))
     }
 
     /** Speed (m/s) from the distance and time streams, centred over ±[half] samples. */
@@ -206,6 +219,28 @@ object GraphMath {
             if (dt <= 0) 0.0 else (d[b] - d[a]) / dt
         }
     }
+
+    /** Pace scale in seconds per unit distance: [fastest] at the top, [slowest] at the floor. */
+    class PaceScale(val fastest: Double, val slowest: Double)
+
+    /**
+     * Fastest = best moving speed (Strava's 최고). Slowest = the slow end of moving (5th
+     * percentile), at most twice [averagePace], so recoveries and stops sit on the floor
+     * instead of squashing the efforts. Null without moving samples.
+     */
+    fun paceScale(speeds: DoubleArray, unit: Double, averagePace: Double?): PaceScale? {
+        val moving = speeds.filter { it >= MIN_MOVING_SPEED }.sorted()
+        if (moving.size < 2) return null
+        val fastest = unit / moving.last()
+        var slowest = unit / moving[(moving.size * 0.05).toInt().coerceIn(0, moving.size - 1)]
+        if (averagePace != null && averagePace > 0) slowest = min(slowest, averagePace * 2)
+        slowest = max(slowest, fastest + 30.0)
+        return PaceScale(fastest, slowest)
+    }
+
+    /** Pace (s per unit) of a speed sample on [scale]; stops and slow parts sit on the floor. */
+    fun paceOnScale(speed: Double, unit: Double, scale: PaceScale): Double =
+        if (speed < MIN_MOVING_SPEED) scale.slowest else (unit / speed).coerceIn(scale.fastest, scale.slowest)
 
     /** Route points: the full-resolution stream when available, else the summary polyline. */
     fun routePoints(streams: ActivityStreams?, summaryPolyline: String?): List<LatLng>? {

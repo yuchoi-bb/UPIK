@@ -217,18 +217,67 @@ class StravaCoreTest {
     }
 
     @Test
-    fun speedSeriesDropsStopsAndPrefersVelocityStream() {
+    fun speedSeriesKeepsStopsAndPrefersVelocityStream() {
         val n = 100
         val distance = DoubleArray(n) { it * 3.0 }
         val time = IntArray(n) { it }
-        // 3 m/s with a stop (0 m/s) in the middle.
+        // 3 m/s with a stop (0 m/s) in the middle: the stop stays in as a drop.
         val velocity = DoubleArray(n) { if (it in 40..49) 0.0 else 3.0 }
         val s = GraphMath.speedSeries(ActivityStreams(distance = distance, time = time, velocity = velocity))!!
-        assertTrue(s.ys.all { it in 2.99..3.01 })
+        assertEquals(3.0, s.ys.first(), 1e-9)
+        assertTrue(s.ys.any { it < 0.5 })
         // Without velocity_smooth: derived from distance/time.
         val derived = GraphMath.speedSeries(ActivityStreams(distance = distance, time = time))!!
         assertEquals(3.0, derived.ys[derived.ys.size / 2], 1e-9)
         assertNull(GraphMath.speedSeries(ActivityStreams(time = time)))
+    }
+
+    @Test
+    fun graphsRunOverTimeLikeStrava() {
+        val streams = ActivityStreams(
+            time = intArrayOf(0, 10, 20),
+            distance = doubleArrayOf(0.0, 50.0, 60.0),
+            heartrate = intArrayOf(120, 150, 140),
+        )
+        val hr = GraphMath.heartrateSeries(streams)!!
+        assertEquals(listOf(0.0, 10.0, 20.0), hr.xs.toList())
+        // Without a time stream the distance is used.
+        assertEquals(50.0, GraphMath.timeAxis(ActivityStreams(distance = doubleArrayOf(0.0, 50.0)), 2)[1], 1e-9)
+    }
+
+    @Test
+    fun flatRunKeepsAFlatElevationScale() {
+        val flat = Series(doubleArrayOf(0.0, 1.0, 2.0), doubleArrayOf(11.0, 12.5, 12.0))
+        val r = GraphMath.elevationRange(flat)
+        assertEquals(GraphMath.MIN_ELEVATION_SPAN, r.endInclusive - r.start, 1e-9)
+        assertEquals(11.75, (r.start + r.endInclusive) / 2, 1e-9)
+        val hilly = Series(doubleArrayOf(0.0, 1.0), doubleArrayOf(10.0, 80.0))
+        assertEquals(10.0..80.0, GraphMath.elevationRange(hilly))
+    }
+
+    @Test
+    fun paceScaleLikeStravasChart() {
+        // Intervals: half the time at 5.58 m/s (2:59 /km), walking recoveries at 1.2 m/s
+        // (13:53 /km), some stops.
+        val speeds = DoubleArray(1000) { i ->
+            when {
+                i % 100 < 50 -> 5.58
+                i % 100 < 95 -> 1.2
+                else -> 0.0
+            }
+        }
+        val scale = GraphMath.paceScale(speeds, 1000.0, averagePace = 324.0)!!
+        assertEquals("2:59", StravaFormat.paceValue(scale.fastest))
+        // Walking is slower than twice the 5:24 average, so the floor is 10:48.
+        assertEquals("10:48", StravaFormat.paceValue(scale.slowest))
+        // Jogging recoveries (1.6 m/s = 10:25 /km) are within it and set the floor themselves.
+        val jog = DoubleArray(100) { if (it < 50) 5.58 else 1.6 }
+        assertEquals("10:25", StravaFormat.paceValue(GraphMath.paceScale(jog, 1000.0, 324.0)!!.slowest))
+        // Stops and slower parts sit on the floor; efforts keep their pace.
+        assertEquals(scale.slowest, GraphMath.paceOnScale(0.0, 1000.0, scale), 1e-9)
+        assertEquals(scale.slowest, GraphMath.paceOnScale(1.0, 1000.0, scale), 1e-9)
+        assertEquals(1000.0 / 4.0, GraphMath.paceOnScale(4.0, 1000.0, scale), 1e-9)
+        assertNull(GraphMath.paceScale(DoubleArray(10), 1000.0, null))
     }
 
     @Test
