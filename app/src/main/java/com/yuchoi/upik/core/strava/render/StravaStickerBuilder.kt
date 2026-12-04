@@ -3,10 +3,10 @@ package com.yuchoi.upik.core.strava.render
 import android.graphics.Bitmap
 import com.yuchoi.upik.core.strava.ActivityStreams
 import com.yuchoi.upik.core.strava.GraphMath
+import com.yuchoi.upik.core.strava.StickerColor
 import com.yuchoi.upik.core.strava.StravaActivity
 import com.yuchoi.upik.core.strava.StravaFormat
 import com.yuchoi.upik.core.strava.StravaStickerKind
-import com.yuchoi.upik.core.strava.StravaStickerOptions
 
 class StravaStickerResult(
     /** Rendered stickers in placement order (the last one ends up selected). */
@@ -17,46 +17,51 @@ class StravaStickerResult(
 
 object StravaStickerBuilder {
 
+    /** Renders [kinds] (route always in Strava orange; the rest in [color]). */
     fun build(
         activity: StravaActivity,
         streams: ActivityStreams?,
-        options: StravaStickerOptions,
+        kinds: List<StravaStickerKind>,
+        color: StickerColor,
     ): StravaStickerResult {
-        val color = options.color
         val made = mutableListOf<Pair<StravaStickerKind, Bitmap>>()
         val skipped = mutableListOf<StravaStickerKind>()
+        val elevation by lazy { streams?.let { GraphMath.elevationSeries(it) } }
+        val heartrate by lazy { streams?.let { GraphMath.heartrateSeries(it) } }
 
-        if (options.route) {
-            val points = GraphMath.routePoints(streams, activity.summaryPolyline)
-            if (points != null) {
-                made += StravaStickerKind.ROUTE to StravaStickerRenderer.route(points)
-            } else {
-                skipped += StravaStickerKind.ROUTE
-            }
+        fun heartrateCaption(): String? {
+            val hr = heartrate ?: return null
+            return StravaFormat.heartrateCaption(
+                activity.averageHeartrate ?: hr.ys.average(),
+                activity.maxHeartrate ?: hr.ys.max(),
+            )
         }
-        if (options.elevation) {
-            val series = streams?.let { GraphMath.elevationSeries(it) }
-            if (series != null) {
-                made += StravaStickerKind.ELEVATION to
-                    StravaStickerRenderer.graph(series, StravaFormat.elevationCaption(activity), color)
-            } else {
-                skipped += StravaStickerKind.ELEVATION
+
+        for (kind in kinds) {
+            val bitmap: Bitmap? = when (kind) {
+                StravaStickerKind.ROUTE ->
+                    GraphMath.routePoints(streams, activity.summaryPolyline)?.let { StravaStickerRenderer.route(it) }
+                StravaStickerKind.ELEVATION ->
+                    elevation?.let { StravaStickerRenderer.graph(it, StravaFormat.elevationCaption(activity), color) }
+                StravaStickerKind.HEARTRATE ->
+                    heartrate?.let { StravaStickerRenderer.graph(it, heartrateCaption(), color) }
+                StravaStickerKind.COMBINED -> {
+                    val e = elevation
+                    val h = heartrate
+                    when {
+                        e != null && h != null -> StravaStickerRenderer.combinedGraph(
+                            e, h, StravaFormat.elevationCaption(activity), heartrateCaption(), color,
+                        )
+                        // Only one series available: still fill the slot with that graph.
+                        e != null -> StravaStickerRenderer.graph(e, StravaFormat.elevationCaption(activity), color)
+                        h != null -> StravaStickerRenderer.graph(h, heartrateCaption(), color)
+                        else -> null
+                    }
+                }
+                StravaStickerKind.STATS ->
+                    StravaStickerRenderer.stats(StravaFormat.statsItems(activity), color)
             }
-        }
-        if (options.heartrate) {
-            val series = streams?.let { GraphMath.heartrateSeries(it) }
-            if (series != null) {
-                val caption = StravaFormat.heartrateCaption(
-                    activity.averageHeartrate ?: series.ys.average(),
-                    activity.maxHeartrate ?: series.ys.max(),
-                )
-                made += StravaStickerKind.HEARTRATE to StravaStickerRenderer.graph(series, caption, color)
-            } else {
-                skipped += StravaStickerKind.HEARTRATE
-            }
-        }
-        if (options.stats) {
-            made += StravaStickerKind.STATS to StravaStickerRenderer.stats(StravaFormat.statsItems(activity), color)
+            if (bitmap != null) made += kind to bitmap else skipped += kind
         }
         return StravaStickerResult(made, skipped)
     }

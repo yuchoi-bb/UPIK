@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import com.yuchoi.upik.core.crop.CropRect
 import com.yuchoi.upik.editor.PlacedSticker
 import com.yuchoi.upik.editor.StickerGeometry
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -45,7 +46,8 @@ private class CanvasLayout(val imageBox: Rect, val visible: Rect)
 
 /**
  * Shows the photo with stickers drawn live on top.
- * - Sticker mode: tap selects, drag moves, two-finger pinch/twist scales and rotates.
+ * - Sticker mode: tap selects, drag moves, two-finger pinch/twist scales and rotates,
+ *   and dragging the round handle at the selected sticker's corner resizes it with one finger.
  * - Crop mode: the whole photo with the crop frame; drag moves it, pinch resizes it.
  * - Otherwise a cropped photo is shown cropped.
  */
@@ -69,6 +71,7 @@ fun EditorCanvas(
     // In crop mode the whole photo is shown so the frame can be placed.
     val viewCrop = if (cropEditing) null else crop
     val currentStickers by rememberUpdatedState(stickers)
+    val currentSelectedId by rememberUpdatedState(selectedStickerId)
     val currentImageSize by rememberUpdatedState(image?.let { IntSize(it.width, it.height) })
     val currentViewCrop by rememberUpdatedState(viewCrop)
     val currentOnSelect by rememberUpdatedState(onSelectSticker)
@@ -89,6 +92,33 @@ fun EditorCanvas(
 
                     var stickerId: Long? = null
                     if (!cropEditing) {
+                        // One-finger resize: drag the selected sticker's corner handle.
+                        val selected = currentStickers.firstOrNull { it.id == currentSelectedId }
+                        if (selected != null) {
+                            val (hx, hy) = StickerGeometry.handlePosition(
+                                selected.transform, selected.aspect, box.left, box.top, box.width, box.height,
+                            )
+                            if (hypot(down.position.x - hx, down.position.y - hy) <= HandleTouchRadius.toPx()) {
+                                val cx = box.left + selected.transform.cx * box.width
+                                val cy = box.top + selected.transform.cy * box.height
+                                down.consume()
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
+                                    if (change.positionChanged()) {
+                                        val zoom = StickerGeometry.handleZoom(
+                                            cx, cy,
+                                            change.previousPosition.x, change.previousPosition.y,
+                                            change.position.x, change.position.y,
+                                        )
+                                        if (zoom != 1f) currentOnTransform(selected.id, 0f, 0f, zoom, 0f)
+                                        change.consume()
+                                    }
+                                }
+                                return@awaitEachGesture
+                            }
+                        }
                         val padding = 16.dp.toPx()
                         stickerId = currentStickers.lastOrNull { s ->
                             StickerGeometry.contains(
@@ -142,6 +172,34 @@ fun EditorCanvas(
             }
         }
         if (cropEditing && crop != null) drawCropFrame(box, crop)
+        // Drawn outside the crop clip so it stays reachable at the edges.
+        if (stickerEditing && !showOriginal) {
+            stickers.firstOrNull { it.id == selectedStickerId }?.let { drawResizeHandle(it, box) }
+        }
+    }
+}
+
+private val HandleTouchRadius = 26.dp
+
+/** Round handle with a diagonal double arrow at the sticker's bottom-right corner. */
+private fun DrawScope.drawResizeHandle(s: PlacedSticker, box: Rect) {
+    val (x, y) = StickerGeometry.handlePosition(s.transform, s.aspect, box.left, box.top, box.width, box.height)
+    val c = Offset(x, y)
+    val r = 11.dp.toPx()
+    drawCircle(Color.Black.copy(alpha = 0.35f), radius = r + 1.5.dp.toPx(), center = c)
+    drawCircle(Color.White, radius = r, center = c)
+    val dark = Color(0xFF18181B)
+    val a = 4.dp.toPx()
+    val head = 2.6.dp.toPx()
+    val w = 1.6.dp.toPx()
+    withTransform({ rotate(s.transform.rotation, pivot = c) }) {
+        val p1 = Offset(x - a, y - a)
+        val p2 = Offset(x + a, y + a)
+        drawLine(dark, p1, p2, strokeWidth = w)
+        drawLine(dark, p2, Offset(p2.x - head, p2.y), strokeWidth = w)
+        drawLine(dark, p2, Offset(p2.x, p2.y - head), strokeWidth = w)
+        drawLine(dark, p1, Offset(p1.x + head, p1.y), strokeWidth = w)
+        drawLine(dark, p1, Offset(p1.x, p1.y + head), strokeWidth = w)
     }
 }
 

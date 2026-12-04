@@ -74,13 +74,19 @@ fun StravaDialog(
     onSelect: (Long) -> Unit,
     onToggle: (StravaStickerKind) -> Unit,
     onColor: (StickerColor) -> Unit,
+    onTemplate: (String?) -> Unit,
+    onDeleteTemplate: (String) -> Unit,
     onGenerate: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
     val busy = state.stage == StravaStage.LOADING || state.stage == StravaStage.GENERATING
     Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.padding(20.dp)) {
+            Column(
+                Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+            ) {
                 Text("Strava 기록 스티커", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(12.dp))
                 when (state.stage) {
@@ -88,7 +94,9 @@ fun StravaDialog(
                     StravaStage.LOGIN -> LoginContent(state, onDismiss, onLogin, onEditCredentials)
                     StravaStage.LOADING -> BusyContent("Strava에서 기록을 불러오는 중…")
                     StravaStage.GENERATING -> BusyContent("스티커를 만드는 중…")
-                    StravaStage.LIST -> ListContent(state, onDismiss, onSelect, onToggle, onColor, onGenerate, onDisconnect)
+                    StravaStage.LIST -> ListContent(
+                        state, onDismiss, onSelect, onToggle, onColor, onTemplate, onDeleteTemplate, onGenerate, onDisconnect,
+                    )
                     StravaStage.ERROR -> ErrorContent(state, onDismiss, onRetry)
                 }
             }
@@ -230,16 +238,19 @@ private fun ListContent(
     onSelect: (Long) -> Unit,
     onToggle: (StravaStickerKind) -> Unit,
     onColor: (StickerColor) -> Unit,
+    onTemplate: (String?) -> Unit,
+    onDeleteTemplate: (String) -> Unit,
     onGenerate: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
+    val template = state.templates.firstOrNull { it.id == state.templateId }
     Column {
         Text("활동", style = MaterialTheme.typography.labelLarge)
         Spacer(Modifier.height(4.dp))
         Column(
             Modifier
                 .fillMaxWidth()
-                .heightIn(max = 300.dp)
+                .heightIn(max = 260.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
             if (state.activities.isEmpty()) {
@@ -259,31 +270,71 @@ private fun ListContent(
             }
         }
         Spacer(Modifier.height(12.dp))
-        Text("스티커", style = MaterialTheme.typography.labelLarge)
+        Text("템플릿", style = MaterialTheme.typography.labelLarge)
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            StravaStickerKind.entries.forEach { kind ->
+            FilterChip(
+                selected = template == null,
+                onClick = { onTemplate(null) },
+                label = { Text("직접 선택") },
+            )
+            state.templates.forEach { t ->
                 FilterChip(
-                    selected = state.options.isOn(kind),
-                    onClick = { onToggle(kind) },
-                    label = { Text(kind.label) },
+                    selected = t.id == state.templateId,
+                    onClick = { onTemplate(t.id) },
+                    label = { Text(t.name) },
                 )
             }
         }
-        Text(
-            "숫자·그래프 색 (경로선은 Strava 주황색 그대로)",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StickerColor.entries.forEach { color ->
-                FilterChip(
-                    selected = state.options.color == color,
-                    onClick = { onColor(color) },
-                    label = { Text(color.label) },
+        if (template != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    template.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
                 )
+                if (!template.builtIn) {
+                    TextButton(onClick = { onDeleteTemplate(template.id) }) { Text("삭제") }
+                }
+            }
+        } else {
+            Spacer(Modifier.height(4.dp))
+            Text("스티커", style = MaterialTheme.typography.labelLarge)
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StravaStickerKind.selectable.forEach { kind ->
+                    FilterChip(
+                        selected = state.options.isOn(kind),
+                        onClick = { onToggle(kind) },
+                        label = { Text(kind.label) },
+                    )
+                }
+                if (state.options.elevation && state.options.heartrate) {
+                    FilterChip(
+                        selected = state.options.combineGraphs,
+                        onClick = { onToggle(StravaStickerKind.COMBINED) },
+                        label = { Text("고도+심박 한 장으로") },
+                    )
+                }
+            }
+            Text(
+                "숫자·그래프 색 (경로선은 Strava 주황색 그대로)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StickerColor.entries.forEach { color ->
+                    FilterChip(
+                        selected = state.options.color == color,
+                        onClick = { onColor(color) },
+                        label = { Text(color.label) },
+                    )
+                }
             }
         }
         ErrorLine(state.error)
@@ -295,7 +346,7 @@ private fun ListContent(
             Spacer(Modifier.width(4.dp))
             Button(
                 onClick = onGenerate,
-                enabled = state.selectedId != null && state.options.any,
+                enabled = state.selectedId != null && (template != null || state.options.any),
             ) { Text("만들기") }
         }
     }

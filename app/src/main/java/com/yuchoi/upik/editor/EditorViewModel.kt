@@ -29,6 +29,7 @@ import com.yuchoi.upik.data.LutRepository
 import com.yuchoi.upik.data.StickerAsset
 import com.yuchoi.upik.data.StickerRepository
 import com.yuchoi.upik.data.strava.StravaRepository
+import com.yuchoi.upik.data.strava.TemplateRepository
 import com.yuchoi.upik.data.update.UpdateRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +49,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val lutRepo = LutRepository(application)
     private val updateRepo = UpdateRepository(application, BuildConfig.UPDATE_REPO)
     private val stravaRepo = StravaRepository(application)
+    private val templateRepo = TemplateRepository(application)
 
     @Volatile
     private var lastUpdateCheck = 0L
@@ -72,7 +74,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             val custom = runCatching { lutRepo.list() }.getOrDefault(emptyList())
             val library = runCatching { stickerRepo.list() }.getOrDefault(emptyList())
-            _state.update { it.copy(filters = FilterPresets.items + custom, stickerLibrary = library) }
+            val templates = StravaTemplates.builtIns + runCatching { templateRepo.list() }.getOrDefault(emptyList())
+            val lastUsed = runCatching { templateRepo.lastUsedId }.getOrNull()?.takeIf { id -> templates.any { it.id == id } }
+            _state.update {
+                it.copy(
+                    filters = FilterPresets.items + custom,
+                    stickerLibrary = library,
+                    strava = it.strava.copy(templates = templates, templateId = lastUsed),
+                )
+            }
         }
     }
 
@@ -220,6 +230,69 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectStravaActivity(id: Long) = updateStrava { it.copy(selectedId = id) }
 
+    /** null = choose stickers manually. */
+    fun selectStravaTemplate(id: String?) = updateStrava { it.copy(templateId = id) }
+
+    fun deleteStravaTemplate(id: String) {
+        if (!id.startsWith(StravaTemplates.USER_PREFIX)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            templateRepo.delete(id)
+            updateStrava { s ->
+                s.copy(
+                    templates = s.templates.filterNot { it.id == id },
+                    templateId = if (s.templateId == id) null else s.templateId,
+                )
+            }
+        }
+    }
+
+    /** Saves the Strava stickers on the photo (positions, sizes, colour, crop format) as a template. */
+    fun saveStravaTemplate(name: String) {
+        val s = _state.value
+        val placed = s.stickers.mapNotNull { p -> p.stravaKind?.let { it to p.transform } }
+        if (placed.isEmpty()) {
+            _state.update { it.copy(message = UiMessage("저장할 Strava 스티커가 없어요")) }
+            return
+        }
+        val template = StravaTemplates.fromPlaced(
+            id = StravaTemplates.USER_PREFIX + System.currentTimeMillis(),
+            name = name.trim().ifBlank { "내 템플릿" },
+            placed = placed,
+            color = s.stickers.firstNotNullOfOrNull { it.stravaColor } ?: StickerColor.WHITE,
+            crop = s.crop,
+            cropAspect = s.cropAspect,
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            templateRepo.save(template)
+            templateRepo.lastUsedId = template.id
+            _state.update {
+                it.copy(
+                    strava = it.strava.copy(templates = it.strava.templates + template, templateId = template.id),
+                    message = UiMessage("템플릿 '${template.name}'을(를) 저장했어요"),
+                )
+            }
+        }
+    }
+
+    /** Sets the selected sticker's width as a fraction of the photo width. */
+    fun setSelectedStickerSize(widthFrac: Float) {
+        _state.update { s ->
+            s.copy(
+                stickers = s.stickers.map {
+                    if (it.id == s.selectedStickerId) {
+                        it.copy(
+                            transform = it.transform.copy(
+                                widthFrac = widthFrac.coerceIn(StickerGeometry.MIN_WIDTH, StickerGeometry.MAX_WIDTH),
+                            ),
+                        )
+                    } else {
+                        it
+                    }
+                },
+            )
+        }
+    }
+
     fun toggleStravaSticker(kind: StravaStickerKind) = updateStrava { it.copy(options = it.options.toggled(kind)) }
 
     fun setStravaColor(color: StickerColor) = updateStrava { it.copy(options = it.options.copy(color = color)) }
@@ -236,15 +309,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val s = _state.value
         if (!s.hasImage) return
         val activity = s.strava.activities.firstOrNull { it.id == s.strava.selectedId } ?: return
-        val options = s.strava.options
-        if (!options.any) return
+        val template = s.strava.templates.firstOrNull { it.id == s.strava.templateId }
+        val kinds = template?.kinds ?: s.strava.options.kinds()
+        val color = template?.color ?: s.strava.options.color
+        if (kinds.isEmpty()) return
         updateStrava { it.copy(stage = StravaStage.GENERATING, error = null) }
         viewModelScope.launch {
             try {
-                val needStreams = options.elevation || options.heartrate || options.route
+                val needStreams = kinds.any { it != StravaStickerKind.STATS }
                 val streams = if (needStreams) withContext(Dispatchers.IO) { stravaRepo.streams(activity.id) } else null
                 val result = withContext(Dispatchers.Default) {
-                    StravaStickerBuilder.build(activity, streams, options)
+                    StravaStickerBuilder.build(activity, streams, kinds, color)
                 }
                 val skippedNote = if (result.skipped.isEmpty()) {
                     ""
@@ -255,21 +330,44 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     updateStrava { it.copy(stage = StravaStage.LIST, error = "만들 수 있는 스티커가 없어요$skippedNote") }
                     return@launch
                 }
-                val placed = result.stickers.map { (kind, bitmap) ->
-                    PlacedSticker(
-                        id = nextStickerId++,
-                        path = "strava:${activity.id}:${kind.name}",
-                        bitmap = bitmap,
-                        transform = StickerGeometry.fromCropSpace(defaultStravaTransform(kind), _state.value.crop),
-                    )
-                }
+                val ids = result.stickers.map { nextStickerId++ }
+                templateRepo.lastUsedId = template?.id
                 _state.update { st ->
+                    // A template with a crop format applies it first; positions are relative to it.
+                    var crop = st.crop
+                    var cropAspect = st.cropAspect
+                    var resize = st.resize
+                    val wanted = template?.cropAspect
+                    val ratio = wanted?.ratio
+                    val src = st.source
+                    if (wanted != null && ratio != null && wanted != st.cropAspect && src != null) {
+                        crop = CropMath.initial(src.width, src.height, ratio)
+                        cropAspect = wanted
+                        if (resize == ResizeSpec.Original) resize = ResizeSpec.INSTAGRAM
+                    }
+                    val placed = result.stickers.mapIndexed { i, (kind, bitmap) ->
+                        val slot = template?.placementOf(kind) ?: defaultStravaTransform(kind)
+                        PlacedSticker(
+                            id = ids[i],
+                            path = "strava:${activity.id}:${kind.name}",
+                            bitmap = bitmap,
+                            transform = StickerGeometry.fromCropSpace(slot, crop),
+                            stravaKind = kind,
+                            stravaColor = color,
+                        )
+                    }
                     st.copy(
+                        crop = crop,
+                        cropAspect = cropAspect,
+                        resize = resize,
                         stickers = st.stickers + placed,
                         selectedStickerId = placed.last().id,
                         tool = EditorTool.STICKER,
                         strava = st.strava.copy(visible = false, stage = StravaStage.LIST),
-                        message = UiMessage("Strava 스티커 ${placed.size}개를 붙였어요$skippedNote"),
+                        message = UiMessage(
+                            "Strava 스티커 ${placed.size}개를 붙였어요" +
+                                (template?.let { " · 템플릿 '${it.name}'" } ?: "") + skippedNote,
+                        ),
                     )
                 }
             } catch (e: CancellationException) {
@@ -318,6 +416,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         StravaStickerKind.ROUTE -> StickerTransform(cx = 0.76f, cy = 0.2f, widthFrac = 0.34f)
         StravaStickerKind.ELEVATION -> StickerTransform(cx = 0.5f, cy = 0.56f, widthFrac = 0.62f)
         StravaStickerKind.HEARTRATE -> StickerTransform(cx = 0.5f, cy = 0.73f, widthFrac = 0.62f)
+        StravaStickerKind.COMBINED -> StickerTransform(cx = 0.5f, cy = 0.66f, widthFrac = 0.8f)
         StravaStickerKind.STATS -> StickerTransform(cx = 0.5f, cy = 0.88f, widthFrac = 0.86f)
     }
 

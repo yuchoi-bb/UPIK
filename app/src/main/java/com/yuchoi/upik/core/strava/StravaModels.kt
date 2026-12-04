@@ -56,6 +56,15 @@ enum class StravaStickerKind(val label: String) {
     ELEVATION("고도"),
     HEARTRATE("심박"),
     ROUTE("경로"),
+
+    /** Elevation (area) and heart rate (line) in one graph sticker. */
+    COMBINED("고도+심박"),
+    ;
+
+    companion object {
+        /** Kinds the user picks individually (COMBINED comes from the "한 장으로" switch). */
+        val selectable: List<StravaStickerKind> = listOf(ROUTE, ELEVATION, HEARTRATE, STATS)
+    }
 }
 
 data class StravaStickerOptions(
@@ -63,6 +72,8 @@ data class StravaStickerOptions(
     val elevation: Boolean = true,
     val heartrate: Boolean = true,
     val route: Boolean = true,
+    /** With both graphs on: draw them as one sticker. */
+    val combineGraphs: Boolean = false,
     val color: StickerColor = StickerColor.WHITE,
 ) {
     val any: Boolean get() = stats || elevation || heartrate || route
@@ -72,6 +83,7 @@ data class StravaStickerOptions(
         StravaStickerKind.ELEVATION -> elevation
         StravaStickerKind.HEARTRATE -> heartrate
         StravaStickerKind.ROUTE -> route
+        StravaStickerKind.COMBINED -> elevation && heartrate && combineGraphs
     }
 
     fun toggled(kind: StravaStickerKind): StravaStickerOptions = when (kind) {
@@ -79,5 +91,18 @@ data class StravaStickerOptions(
         StravaStickerKind.ELEVATION -> copy(elevation = !elevation)
         StravaStickerKind.HEARTRATE -> copy(heartrate = !heartrate)
         StravaStickerKind.ROUTE -> copy(route = !route)
+        StravaStickerKind.COMBINED -> copy(combineGraphs = !combineGraphs)
+    }
+
+    /** Stickers to make, in placement order (route, graphs, numbers). */
+    fun kinds(): List<StravaStickerKind> = buildList {
+        if (route) add(StravaStickerKind.ROUTE)
+        if (elevation && heartrate && combineGraphs) {
+            add(StravaStickerKind.COMBINED)
+        } else {
+            if (elevation) add(StravaStickerKind.ELEVATION)
+            if (heartrate) add(StravaStickerKind.HEARTRATE)
+        }
+        if (stats) add(StravaStickerKind.STATS)
     }
 }

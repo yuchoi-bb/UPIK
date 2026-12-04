@@ -14,7 +14,9 @@ import com.yuchoi.upik.core.image.ExportFormat
 import com.yuchoi.upik.core.resize.PixelSize
 import com.yuchoi.upik.core.resize.ResizeMath
 import com.yuchoi.upik.core.resize.ResizeSpec
+import com.yuchoi.upik.core.strava.StickerColor
 import com.yuchoi.upik.core.strava.StravaActivity
+import com.yuchoi.upik.core.strava.StravaStickerKind
 import com.yuchoi.upik.core.strava.StravaStickerOptions
 import com.yuchoi.upik.core.update.AppUpdate
 import com.yuchoi.upik.data.StickerAsset
@@ -29,6 +31,9 @@ data class PlacedSticker(
     val bitmap: Bitmap,
     val imageBitmap: ImageBitmap = bitmap.asImageBitmap(),
     val transform: StickerTransform = StickerTransform(),
+    /** Set for stickers made from Strava data, so the layout can be saved as a template. */
+    val stravaKind: StravaStickerKind? = null,
+    val stravaColor: StickerColor? = null,
 ) {
     /** Height / width of the sticker image. */
     val aspect: Float get() = bitmap.height.toFloat() / bitmap.width.toFloat()
@@ -64,6 +69,9 @@ data class StravaUiState(
     val error: String? = null,
     /** Where "다시 시도" goes from the error screen. */
     val retryStage: StravaStage = StravaStage.LIST,
+    val templates: List<StravaTemplate> = StravaTemplates.builtIns,
+    /** Selected template; null = pick stickers manually. */
+    val templateId: String? = null,
     val clientId: String = "",
     /** Saved secret, kept in memory only so the user can check it (masked by default). */
     val clientSecret: String = "",

@@ -243,6 +243,8 @@ fun EditorScreen(vm: EditorViewModel) {
             onSelect = vm::selectStravaActivity,
             onToggle = vm::toggleStravaSticker,
             onColor = vm::setStravaColor,
+            onTemplate = vm::selectStravaTemplate,
+            onDeleteTemplate = vm::deleteStravaTemplate,
             onGenerate = vm::generateStravaStickers,
             onDisconnect = vm::disconnectStrava,
         )

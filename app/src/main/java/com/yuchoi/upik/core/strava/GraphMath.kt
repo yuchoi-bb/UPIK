@@ -62,6 +62,7 @@ object GraphMath {
         width: Float,
         height: Float,
         padFraction: Double = 0.08,
+        xRange: ClosedFloatingPointRange<Double>? = null,
     ): FloatArray {
         val n = min(xs.size, ys.size)
         val out = FloatArray(n * 2)
@@ -75,6 +76,11 @@ object GraphMath {
             xMax = max(xMax, xs[i])
             yMin = min(yMin, ys[i])
             yMax = max(yMax, ys[i])
+        }
+        // A shared x-range lines up two series drawn in the same graph.
+        if (xRange != null) {
+            xMin = xRange.start
+            xMax = xRange.endInclusive
         }
         if (yMax - yMin < 1e-9) {
             yMin -= 1.0
@@ -133,6 +139,10 @@ object GraphMath {
         }
         return RouteProjection(coords, width, height)
     }
+
+    /** The x-range covering both series (for drawing them on one axis). */
+    fun sharedRange(a: Series, b: Series): ClosedFloatingPointRange<Double> =
+        min(a.xs.min(), b.xs.min())..max(a.xs.max(), b.xs.max())
 
     /** Elevation profile over distance (falls back to sample index). */
     fun elevationSeries(streams: ActivityStreams): Series? {

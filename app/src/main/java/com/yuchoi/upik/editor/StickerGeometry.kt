@@ -3,6 +3,7 @@ package com.yuchoi.upik.editor
 import com.yuchoi.upik.core.crop.CropRect
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
@@ -51,6 +52,45 @@ object StickerGeometry {
             cy = crop.top + t.cy * crop.height,
             widthFrac = t.widthFrac * crop.width,
         )
+    }
+
+    /** Inverse of [fromCropSpace]: whole-image placement → relative to the visible crop. */
+    fun toCropSpace(t: StickerTransform, crop: CropRect?): StickerTransform {
+        if (crop == null || crop.width <= 0f || crop.height <= 0f) return t
+        return t.copy(
+            cx = (t.cx - crop.left) / crop.width,
+            cy = (t.cy - crop.top) / crop.height,
+            widthFrac = t.widthFrac / crop.width,
+        )
+    }
+
+    /** Screen position (x, y) of the resize handle: the sticker's bottom-right corner. */
+    fun handlePosition(
+        t: StickerTransform,
+        aspect: Float,
+        boxLeft: Float,
+        boxTop: Float,
+        boxWidth: Float,
+        boxHeight: Float,
+    ): Pair<Float, Float> {
+        val w = t.widthFrac * boxWidth
+        val h = w * aspect
+        val rad = Math.toRadians(t.rotation.toDouble())
+        val c = cos(rad).toFloat()
+        val s = sin(rad).toFloat()
+        val lx = w / 2f
+        val ly = h / 2f
+        return (boxLeft + t.cx * boxWidth + lx * c - ly * s) to (boxTop + t.cy * boxHeight + lx * s + ly * c)
+    }
+
+    /**
+     * Zoom factor for dragging the resize handle from ([fromX], [fromY]) to ([toX], [toY]):
+     * the ratio of the pointer's distances from the sticker centre ([centerX], [centerY]).
+     */
+    fun handleZoom(centerX: Float, centerY: Float, fromX: Float, fromY: Float, toX: Float, toY: Float): Float {
+        val before = hypot(fromX - centerX, fromY - centerY)
+        val after = hypot(toX - centerX, toY - centerY)
+        return if (before < 1f) 1f else after / before
     }
 
     fun normalizeDegrees(degrees: Float): Float {

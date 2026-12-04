@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DirectionsRun
@@ -39,6 +40,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -109,6 +111,11 @@ fun ToolPanel(
                 EditorTool.STICKER -> StickerPanel(
                     library = state.stickerLibrary,
                     hasSelection = state.selectedSticker != null,
+                    selectedWidth = state.selectedSticker?.transform?.widthFrac,
+                    visibleWidth = state.crop?.width ?: 1f,
+                    hasStravaStickers = state.stickers.any { it.stravaKind != null },
+                    onSize = vm::setSelectedStickerSize,
+                    onSaveTemplate = vm::saveStravaTemplate,
                     onImport = onImportSticker,
                     onStrava = onStrava,
                     onAdd = vm::addSticker,
@@ -282,6 +289,12 @@ private fun AdjustPanel(
 private fun StickerPanel(
     library: List<StickerAsset>,
     hasSelection: Boolean,
+    selectedWidth: Float?,
+    /** Width of the visible (cropped) area as a fraction of the photo; the slider works in it. */
+    visibleWidth: Float,
+    hasStravaStickers: Boolean,
+    onSize: (Float) -> Unit,
+    onSaveTemplate: (String) -> Unit,
     onImport: () -> Unit,
     onStrava: () -> Unit,
     onAdd: (StickerAsset) -> Unit,
@@ -291,7 +304,17 @@ private fun StickerPanel(
     onDone: () -> Unit,
 ) {
     var pendingDelete by remember { mutableStateOf<StickerAsset?>(null) }
+    var namingTemplate by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
+        if (hasSelection && selectedWidth != null && visibleWidth > 0f) {
+            ValueSlider(
+                label = "크기 (화면 폭 대비)",
+                value = (selectedWidth / visibleWidth).coerceIn(0.05f, 1.5f),
+                range = 0.05f..1.5f,
+                onChange = { onSize(it * visibleWidth) },
+                display = { "${(it * 100).roundToInt()}%" },
+            )
+        }
         if (hasSelection) {
             Row(
                 modifier = Modifier
@@ -317,7 +340,7 @@ private fun StickerPanel(
                 }
             }
         } else {
-            HintText("탭해서 추가 · 드래그로 이동 · 두 손가락으로 크기/회전")
+            HintText("탭해서 선택 · 드래그로 이동 · 모서리 핸들이나 두 손가락으로 크기 조절")
         }
         Spacer(Modifier.height(6.dp))
         LazyRow(
@@ -326,6 +349,11 @@ private fun StickerPanel(
         ) {
             item(key = "strava") {
                 ActionTile(label = "Strava", icon = Icons.Filled.DirectionsRun, onClick = onStrava)
+            }
+            if (hasStravaStickers) {
+                item(key = "save-template") {
+                    ActionTile(label = "템플릿 저장", icon = Icons.Filled.Bookmark, onClick = { namingTemplate = true })
+                }
             }
             item(key = "import-sticker") {
                 ActionTile(label = "PNG 추가", icon = Icons.Filled.Add, onClick = onImport)
@@ -341,6 +369,15 @@ private fun StickerPanel(
                 )
             }
         }
+    }
+    if (namingTemplate) {
+        TemplateNameDialog(
+            onSave = { name ->
+                onSaveTemplate(name)
+                namingTemplate = false
+            },
+            onDismiss = { namingTemplate = false },
+        )
     }
     pendingDelete?.let { asset ->
         ConfirmDialog(
@@ -713,6 +750,34 @@ private fun ActionTile(label: String, icon: ImageVector, onClick: () -> Unit, ti
         Spacer(Modifier.height(4.dp))
         Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
     }
+}
+
+@Composable
+private fun TemplateNameDialog(onSave: (String) -> Unit, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("템플릿으로 저장") },
+        text = {
+            Column {
+                Text(
+                    "지금 사진의 Strava 스티커 종류·위치·크기·색과 자르기 비율을 저장해요. " +
+                        "Strava에서 기록을 불러올 때 고르면 같은 배치로 들어가요.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(30) },
+                    label = { Text("이름") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(name) }) { Text("저장") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
+    )
 }
 
 @Composable
