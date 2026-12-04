@@ -1,5 +1,6 @@
 package com.yuchoi.upik.editor
 
+import com.yuchoi.upik.core.crop.CropRect
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
@@ -38,6 +39,19 @@ object StickerGeometry {
         widthFrac = (t.widthFrac * zoom).coerceIn(MIN_WIDTH, MAX_WIDTH),
         rotation = normalizeDegrees(t.rotation + rotationDeg),
     )
+
+    /**
+     * Converts a placement expressed relative to the visible crop area into full-image
+     * coordinates (stickers are always stored relative to the whole image).
+     */
+    fun fromCropSpace(t: StickerTransform, crop: CropRect?): StickerTransform {
+        if (crop == null) return t
+        return t.copy(
+            cx = crop.left + t.cx * crop.width,
+            cy = crop.top + t.cy * crop.height,
+            widthFrac = t.widthFrac * crop.width,
+        )
+    }
 
     fun normalizeDegrees(degrees: Float): Float {
         var r = degrees % 360f

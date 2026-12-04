@@ -12,6 +12,8 @@ import com.yuchoi.upik.core.color.ColorPipeline
 import com.yuchoi.upik.core.color.FilterItem
 import com.yuchoi.upik.core.color.FilterPresets
 import com.yuchoi.upik.core.color.Lut3D
+import com.yuchoi.upik.core.crop.CropAspect
+import com.yuchoi.upik.core.crop.CropMath
 import com.yuchoi.upik.core.image.BitmapIO
 import com.yuchoi.upik.core.image.BitmapOps
 import com.yuchoi.upik.core.image.ExportFormat
@@ -99,6 +101,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         stickers = emptyList(),
                         selectedStickerId = null,
                         resize = ResizeSpec.Original,
+                        cropAspect = CropAspect.ORIGINAL,
+                        crop = null,
                         tool = EditorTool.FILTER,
                     )
                 }
@@ -243,7 +247,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         id = nextStickerId++,
                         path = "strava:${activity.id}:${kind.name}",
                         bitmap = bitmap,
-                        transform = defaultStravaTransform(kind),
+                        transform = StickerGeometry.fromCropSpace(defaultStravaTransform(kind), _state.value.crop),
                     )
                 }
                 _state.update { st ->
@@ -498,7 +502,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         id = id,
                         path = asset.path,
                         bitmap = bitmap,
-                        transform = StickerTransform(cx = 0.5f + step, cy = 0.5f + step),
+                        transform = StickerGeometry.fromCropSpace(
+                            StickerTransform(cx = 0.5f + step, cy = 0.5f + step),
+                            s.crop,
+                        ),
                     )
                     s.copy(stickers = s.stickers + placed, selectedStickerId = id, tool = EditorTool.STICKER)
                 }
@@ -553,6 +560,44 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // ---------------------------------------------------------------- crop
+
+    /**
+     * Picks a crop format. Instagram formats also switch the save size to 1080px wide
+     * (unless the user already chose a size); "원본" undoes that.
+     */
+    fun setCropAspect(aspect: CropAspect) {
+        _state.update { s ->
+            val src = s.source ?: return@update s
+            val ratio = aspect.ratio
+            if (ratio == null) {
+                s.copy(
+                    cropAspect = aspect,
+                    crop = null,
+                    resize = if (s.resize == ResizeSpec.INSTAGRAM) ResizeSpec.Original else s.resize,
+                )
+            } else {
+                s.copy(
+                    cropAspect = aspect,
+                    crop = CropMath.initial(src.width, src.height, ratio),
+                    resize = if (s.resize == ResizeSpec.Original) ResizeSpec.INSTAGRAM else s.resize,
+                )
+            }
+        }
+    }
+
+    /** Moves ([dx]/[dy] as fractions of the image) and scales ([zoom]) the crop frame. */
+    fun transformCrop(dx: Float, dy: Float, zoom: Float) {
+        _state.update { s ->
+            val crop = s.crop ?: return@update s
+            val ratio = s.cropAspect.ratio ?: return@update s
+            val src = s.source ?: return@update s
+            var next = CropMath.move(crop, dx, dy)
+            if (zoom != 1f) next = CropMath.scale(next, zoom, src.width, src.height, ratio)
+            s.copy(crop = next)
+        }
+    }
+
     // ---------------------------------------------------------------- resize & export
 
     fun setResize(spec: ResizeSpec) {
@@ -572,7 +617,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val uri = withContext(Dispatchers.Default) {
                     val lut = ColorPipeline.bake(resolveLut(s.filterId), s.filterIntensity, s.adjust)
-                    val rendered = ImageRenderer.renderExport(source, lut, s.adjust.vignette, s.stickers, s.resize)
+                    val rendered = ImageRenderer.renderExport(
+                        source, lut, s.adjust.vignette, s.stickers, s.crop, s.cropAspect.ratio, s.resize,
+                    )
                     withContext(Dispatchers.IO) {
                         BitmapIO.saveToGallery(getApplication<Application>(), rendered, s.exportFormat, s.exportQuality)
                     }

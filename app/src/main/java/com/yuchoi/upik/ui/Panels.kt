@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.yuchoi.upik.core.color.Adjustments
 import com.yuchoi.upik.core.color.FilterItem
 import com.yuchoi.upik.core.color.FilterPresets
+import com.yuchoi.upik.core.crop.CropAspect
 import com.yuchoi.upik.core.image.ExportFormat
 import com.yuchoi.upik.core.resize.PixelSize
 import com.yuchoi.upik.core.resize.ResizeMath
@@ -111,12 +112,18 @@ fun ToolPanel(
                     onDeleteSelected = vm::deleteSelectedSticker,
                     onDone = { vm.selectSticker(null) },
                 )
+                EditorTool.CROP -> CropPanel(
+                    aspect = state.cropAspect,
+                    outputSize = state.outputSize,
+                    onAspect = vm::setCropAspect,
+                )
                 EditorTool.RESIZE -> {
-                    val source = state.source
-                    if (source != null) {
+                    val base = state.baseSize
+                    if (base != null) {
                         ResizePanel(
-                            sourceWidth = source.width,
-                            sourceHeight = source.height,
+                            sourceWidth = base.width,
+                            sourceHeight = base.height,
+                            cropped = state.crop != null,
                             originalWidth = state.originalWidth,
                             originalHeight = state.originalHeight,
                             spec = state.resize,
@@ -332,12 +339,50 @@ private fun StickerPanel(
 
 // ------------------------------------------------------------------ resize
 
+// ------------------------------------------------------------------ crop
+
+@Composable
+private fun CropPanel(aspect: CropAspect, outputSize: PixelSize?, onAspect: (CropAspect) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        HintText(
+            if (aspect.ratio == null) {
+                "인스타 비율을 고르세요 · 고르면 저장 크기가 가로 1080으로 맞춰져요"
+            } else {
+                "드래그로 위치 · 두 손가락으로 크기 조절"
+            },
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(CropAspect.entries, key = { it.name }) { a ->
+                FilterChip(
+                    selected = a == aspect,
+                    onClick = { onAspect(a) },
+                    label = { Text(if (a.ratio == null) a.label else "${a.label} ${a.description}") },
+                )
+            }
+        }
+        if (outputSize != null) {
+            Text(
+                "저장 크기  ${outputSize.width} × ${outputSize.height}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+    }
+}
+
+// ------------------------------------------------------------------ resize
+
 private val longEdgePresets = listOf(2048, 1440, 1080, 720)
 
 @Composable
 private fun ResizePanel(
     sourceWidth: Int,
     sourceHeight: Int,
+    cropped: Boolean,
     originalWidth: Int,
     originalHeight: Int,
     spec: ResizeSpec,
@@ -347,17 +392,18 @@ private fun ResizePanel(
     val percent = when (spec) {
         ResizeSpec.Original -> 100
         is ResizeSpec.Percent -> spec.percent
-        is ResizeSpec.LongEdge -> (output.width * 100f / sourceWidth).roundToInt()
+        is ResizeSpec.LongEdge, is ResizeSpec.Width -> (output.width * 100f / sourceWidth).roundToInt()
     }
-    val capped = originalWidth > 0 && max(originalWidth, originalHeight) > max(sourceWidth, sourceHeight)
+    val capped = !cropped && originalWidth > 0 &&
+        max(originalWidth, originalHeight) > max(sourceWidth, sourceHeight)
     Column(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 16.dp)) {
             Text("저장 크기  ${output.width} × ${output.height}", style = MaterialTheme.typography.titleSmall)
             Text(
-                if (capped) {
-                    "원본 $originalWidth × $originalHeight · 편집 해상도 $sourceWidth × $sourceHeight"
-                } else {
-                    "원본 $sourceWidth × $sourceHeight"
+                when {
+                    cropped -> "자른 크기 $sourceWidth × $sourceHeight"
+                    capped -> "원본 $originalWidth × $originalHeight · 편집 해상도 $sourceWidth × $sourceHeight"
+                    else -> "원본 $sourceWidth × $sourceHeight"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -384,6 +430,11 @@ private fun ResizePanel(
                 selected = spec == ResizeSpec.Original,
                 onClick = { onSpec(ResizeSpec.Original) },
                 label = { Text("원본") },
+            )
+            FilterChip(
+                selected = spec == ResizeSpec.INSTAGRAM,
+                onClick = { onSpec(ResizeSpec.INSTAGRAM) },
+                label = { Text("인스타 가로 1080") },
             )
             longEdgePresets.forEach { px ->
                 FilterChip(

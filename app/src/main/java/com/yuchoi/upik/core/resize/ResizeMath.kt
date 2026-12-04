@@ -9,6 +9,13 @@ sealed interface ResizeSpec {
     data object Original : ResizeSpec
     data class Percent(val percent: Int) : ResizeSpec
     data class LongEdge(val pixels: Int) : ResizeSpec
+
+    /** Fixed width (Instagram uses 1080px wide images). */
+    data class Width(val pixels: Int) : ResizeSpec
+
+    companion object {
+        val INSTAGRAM: ResizeSpec = Width(1080)
+    }
 }
 
 data class PixelSize(val width: Int, val height: Int)
@@ -21,6 +28,7 @@ object ResizeMath {
             ResizeSpec.Original -> 1.0
             is ResizeSpec.Percent -> spec.percent.coerceIn(1, 100) / 100.0
             is ResizeSpec.LongEdge -> min(1.0, spec.pixels.toDouble() / max(width, height))
+            is ResizeSpec.Width -> min(1.0, spec.pixels.toDouble() / width)
         }
         if (scale >= 1.0) return PixelSize(width, height)
         return PixelSize(

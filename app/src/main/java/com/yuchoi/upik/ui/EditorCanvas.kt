@@ -21,12 +21,14 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.yuchoi.upik.core.crop.CropRect
 import com.yuchoi.upik.editor.PlacedSticker
 import com.yuchoi.upik.editor.StickerGeometry
 import kotlin.math.min
@@ -35,8 +37,17 @@ import kotlin.math.roundToInt
 private val CanvasBackground = Color(0xFF09090B)
 
 /**
- * Shows the photo (fitted to the available space) with stickers drawn live on top.
- * In sticker mode: tap selects, drag moves, two-finger pinch/twist scales and rotates.
+ * Where the photo sits on screen.
+ * @property imageBox the whole image (may extend past the screen when cropped).
+ * @property visible the part of the screen that shows the image (the crop area).
+ */
+private class CanvasLayout(val imageBox: Rect, val visible: Rect)
+
+/**
+ * Shows the photo with stickers drawn live on top.
+ * - Sticker mode: tap selects, drag moves, two-finger pinch/twist scales and rotates.
+ * - Crop mode: the whole photo with the crop frame; drag moves it, pinch resizes it.
+ * - Otherwise a cropped photo is shown cropped.
  */
 @Composable
 fun EditorCanvas(
@@ -46,46 +57,65 @@ fun EditorCanvas(
     stickers: List<PlacedSticker>,
     selectedStickerId: Long?,
     stickerEditing: Boolean,
+    crop: CropRect?,
+    cropEditing: Boolean,
     onSelectSticker: (Long?) -> Unit,
     onTransformSticker: (id: Long, dx: Float, dy: Float, zoom: Float, rotation: Float) -> Unit,
+    onTransformCrop: (dx: Float, dy: Float, zoom: Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val shown = if (showOriginal) original else preview
     val image = remember(shown) { shown?.asImageBitmap() }
+    // In crop mode the whole photo is shown so the frame can be placed.
+    val viewCrop = if (cropEditing) null else crop
     val currentStickers by rememberUpdatedState(stickers)
     val currentImageSize by rememberUpdatedState(image?.let { IntSize(it.width, it.height) })
+    val currentViewCrop by rememberUpdatedState(viewCrop)
     val currentOnSelect by rememberUpdatedState(onSelectSticker)
     val currentOnTransform by rememberUpdatedState(onTransformSticker)
+    val currentOnCrop by rememberUpdatedState(onTransformCrop)
 
     Canvas(
         modifier = modifier
             .background(CanvasBackground)
-            .pointerInput(stickerEditing) {
-                if (!stickerEditing) return@pointerInput
+            .pointerInput(stickerEditing, cropEditing) {
+                if (!stickerEditing && !cropEditing) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val imageSize = currentImageSize ?: return@awaitEachGesture
-                    val box = fitRect(Size(size.width.toFloat(), size.height.toFloat()), imageSize)
+                    val container = Size(size.width.toFloat(), size.height.toFloat())
+                    val box = layoutFor(container, imageSize, currentViewCrop).imageBox
                     if (box.width <= 0f || box.height <= 0f) return@awaitEachGesture
-                    val padding = 16.dp.toPx()
-                    val hit = currentStickers.lastOrNull { s ->
-                        StickerGeometry.contains(
-                            s.transform, s.aspect,
-                            box.left, box.top, box.width, box.height,
-                            down.position.x, down.position.y, padding,
-                        )
+
+                    var stickerId: Long? = null
+                    if (!cropEditing) {
+                        val padding = 16.dp.toPx()
+                        stickerId = currentStickers.lastOrNull { s ->
+                            StickerGeometry.contains(
+                                s.transform, s.aspect,
+                                box.left, box.top, box.width, box.height,
+                                down.position.x, down.position.y, padding,
+                            )
+                        }?.id
+                        currentOnSelect(stickerId)
+                        if (stickerId == null) return@awaitEachGesture
                     }
-                    currentOnSelect(hit?.id)
-                    if (hit == null) return@awaitEachGesture
                     do {
                         val event = awaitPointerEvent()
                         val canceled = event.changes.any { it.isConsumed }
                         if (!canceled) {
                             val zoom = event.calculateZoom()
-                            val rotation = event.calculateRotation()
                             val pan = event.calculatePan()
+                            val rotation = if (cropEditing) 0f else event.calculateRotation()
                             if (zoom != 1f || rotation != 0f || pan != Offset.Zero) {
-                                currentOnTransform(hit.id, pan.x / box.width, pan.y / box.height, zoom, rotation)
+                                val dx = pan.x / box.width
+                                val dy = pan.y / box.height
+                                val id = stickerId
+                                if (id != null) {
+                                    currentOnTransform(id, dx, dy, zoom, rotation)
+                                } else {
+                                    currentOnCrop(dx, dy, zoom)
+                                }
                             }
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
                         }
@@ -94,21 +124,64 @@ fun EditorCanvas(
             },
     ) {
         val img = image ?: return@Canvas
-        val box = fitRect(size, IntSize(img.width, img.height))
+        val layout = layoutFor(size, IntSize(img.width, img.height), viewCrop)
+        val box = layout.imageBox
         if (box.width <= 0f || box.height <= 0f) return@Canvas
-        drawImage(
-            image = img,
-            dstOffset = IntOffset(box.left.roundToInt(), box.top.roundToInt()),
-            dstSize = IntSize(box.width.roundToInt(), box.height.roundToInt()),
-            filterQuality = FilterQuality.Medium,
-        )
-        if (!showOriginal) {
-            val stroke = 1.5.dp.toPx()
-            for (s in stickers) {
-                drawSticker(s, box, selected = stickerEditing && s.id == selectedStickerId, strokeWidth = stroke)
+        clipRect(layout.visible.left, layout.visible.top, layout.visible.right, layout.visible.bottom) {
+            drawImage(
+                image = img,
+                dstOffset = IntOffset(box.left.roundToInt(), box.top.roundToInt()),
+                dstSize = IntSize(box.width.roundToInt(), box.height.roundToInt()),
+                filterQuality = FilterQuality.Medium,
+            )
+            if (!showOriginal) {
+                val stroke = 1.5.dp.toPx()
+                for (s in stickers) {
+                    drawSticker(s, box, selected = stickerEditing && s.id == selectedStickerId, strokeWidth = stroke)
+                }
             }
         }
+        if (cropEditing && crop != null) drawCropFrame(box, crop)
     }
+}
+
+private fun layoutFor(container: Size, image: IntSize, crop: CropRect?): CanvasLayout {
+    if (crop == null) {
+        val box = fitRect(container, image.width.toFloat(), image.height.toFloat())
+        return CanvasLayout(box, box)
+    }
+    val cropW = crop.width * image.width
+    val cropH = crop.height * image.height
+    val visible = fitRect(container, cropW, cropH)
+    if (visible.width <= 0f) return CanvasLayout(Rect.Zero, Rect.Zero)
+    val scale = visible.width / cropW
+    val left = visible.left - crop.left * image.width * scale
+    val top = visible.top - crop.top * image.height * scale
+    return CanvasLayout(Rect(left, top, left + image.width * scale, top + image.height * scale), visible)
+}
+
+/** Dims everything outside the crop frame and draws the frame with rule-of-thirds lines. */
+private fun DrawScope.drawCropFrame(box: Rect, crop: CropRect) {
+    val frame = Rect(
+        box.left + crop.left * box.width,
+        box.top + crop.top * box.height,
+        box.left + crop.right * box.width,
+        box.top + crop.bottom * box.height,
+    )
+    val dim = Color.Black.copy(alpha = 0.6f)
+    drawRect(dim, Offset(box.left, box.top), Size(box.width, frame.top - box.top))
+    drawRect(dim, Offset(box.left, frame.bottom), Size(box.width, box.bottom - frame.bottom))
+    drawRect(dim, Offset(box.left, frame.top), Size(frame.left - box.left, frame.height))
+    drawRect(dim, Offset(frame.right, frame.top), Size(box.right - frame.right, frame.height))
+    val guide = Color.White.copy(alpha = 0.45f)
+    val thin = 1.dp.toPx()
+    for (i in 1..2) {
+        val x = frame.left + frame.width * i / 3f
+        val y = frame.top + frame.height * i / 3f
+        drawLine(guide, Offset(x, frame.top), Offset(x, frame.bottom), strokeWidth = thin)
+        drawLine(guide, Offset(frame.left, y), Offset(frame.right, y), strokeWidth = thin)
+    }
+    drawRect(Color.White, frame.topLeft, frame.size, style = Stroke(width = 2.dp.toPx()))
 }
 
 private fun DrawScope.drawSticker(s: PlacedSticker, box: Rect, selected: Boolean, strokeWidth: Float) {
@@ -134,14 +207,14 @@ private fun DrawScope.drawSticker(s: PlacedSticker, box: Rect, selected: Boolean
     }
 }
 
-/** Rectangle occupied by an image of [image] size fitted (centred, aspect kept) in [container]. */
-internal fun fitRect(container: Size, image: IntSize): Rect {
-    if (image.width <= 0 || image.height <= 0 || container.width <= 0f || container.height <= 0f) {
+/** Rectangle occupied by content of [contentW]×[contentH] fitted (centred) in [container]. */
+internal fun fitRect(container: Size, contentW: Float, contentH: Float): Rect {
+    if (contentW <= 0f || contentH <= 0f || container.width <= 0f || container.height <= 0f) {
         return Rect.Zero
     }
-    val scale = min(container.width / image.width, container.height / image.height)
-    val w = image.width * scale
-    val h = image.height * scale
+    val scale = min(container.width / contentW, container.height / contentH)
+    val w = contentW * scale
+    val h = contentH * scale
     val left = (container.width - w) / 2f
     val top = (container.height - h) / 2f
     return Rect(left, top, left + w, top + h)

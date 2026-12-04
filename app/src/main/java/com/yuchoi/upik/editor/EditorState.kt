@@ -7,6 +7,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import com.yuchoi.upik.core.color.Adjustments
 import com.yuchoi.upik.core.color.FilterItem
 import com.yuchoi.upik.core.color.FilterPresets
+import com.yuchoi.upik.core.crop.CropAspect
+import com.yuchoi.upik.core.crop.CropMath
+import com.yuchoi.upik.core.crop.CropRect
 import com.yuchoi.upik.core.image.ExportFormat
 import com.yuchoi.upik.core.resize.PixelSize
 import com.yuchoi.upik.core.resize.ResizeMath
@@ -17,7 +20,7 @@ import com.yuchoi.upik.core.update.AppUpdate
 import com.yuchoi.upik.data.StickerAsset
 import java.time.LocalDateTime
 
-enum class EditorTool { FILTER, ADJUST, STICKER, RESIZE }
+enum class EditorTool { FILTER, ADJUST, STICKER, CROP, RESIZE }
 
 /** A sticker placed on the current photo. */
 data class PlacedSticker(
@@ -86,6 +89,9 @@ data class EditorState(
     val stickers: List<PlacedSticker> = emptyList(),
     val selectedStickerId: Long? = null,
     val resize: ResizeSpec = ResizeSpec.Original,
+    val cropAspect: CropAspect = CropAspect.ORIGINAL,
+    /** Crop frame relative to the whole image; null = no crop. Applied after stickers. */
+    val crop: CropRect? = null,
     val exportFormat: ExportFormat = ExportFormat.JPEG,
     val exportQuality: Int = 95,
     val tool: EditorTool = EditorTool.FILTER,
@@ -101,8 +107,20 @@ data class EditorState(
     val showUpdatePrompt: Boolean
         get() = updatePrompt != null && updatePrompt.update.versionCode != skippedUpdateVersion
 
+    /** Size of the (cropped) image before resizing. */
+    val baseSize: PixelSize?
+        get() = source?.let { src ->
+            val c = crop
+            if (c == null) {
+                PixelSize(src.width, src.height)
+            } else {
+                val px = CropMath.toPixels(c, src.width, src.height, cropAspect.ratio)
+                PixelSize(px.width, px.height)
+            }
+        }
+
     val outputSize: PixelSize?
-        get() = source?.let { ResizeMath.target(it.width, it.height, resize) }
+        get() = baseSize?.let { ResizeMath.target(it.width, it.height, resize) }
 
     val selectedSticker: PlacedSticker?
         get() = stickers.firstOrNull { it.id == selectedStickerId }

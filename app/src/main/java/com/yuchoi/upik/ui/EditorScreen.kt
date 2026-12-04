@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.PhotoFilter
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -180,8 +181,11 @@ fun EditorScreen(vm: EditorViewModel) {
                         stickers = state.stickers,
                         selectedStickerId = state.selectedStickerId,
                         stickerEditing = state.tool == EditorTool.STICKER,
+                        crop = state.crop,
+                        cropEditing = state.tool == EditorTool.CROP,
                         onSelectSticker = vm::selectSticker,
                         onTransformSticker = vm::transformSticker,
+                        onTransformCrop = vm::transformCrop,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
@@ -280,6 +284,7 @@ private val EditorTool.label: String
         EditorTool.FILTER -> "필터"
         EditorTool.ADJUST -> "조정"
         EditorTool.STICKER -> "스티커"
+        EditorTool.CROP -> "자르기"
         EditorTool.RESIZE -> "크기"
     }
 
@@ -288,6 +293,7 @@ private val EditorTool.icon: ImageVector
         EditorTool.FILTER -> Icons.Filled.PhotoFilter
         EditorTool.ADJUST -> Icons.Filled.Tune
         EditorTool.STICKER -> Icons.Filled.EmojiEmotions
+        EditorTool.CROP -> Icons.Filled.Crop
         EditorTool.RESIZE -> Icons.Filled.PhotoSizeSelectLarge
     }
 

@@ -6,6 +6,8 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import com.yuchoi.upik.core.color.ColorMath
 import com.yuchoi.upik.core.color.Lut3D
+import com.yuchoi.upik.core.crop.CropMath
+import com.yuchoi.upik.core.crop.CropRect
 import com.yuchoi.upik.core.resize.ResizeMath
 import com.yuchoi.upik.core.resize.ResizeSpec
 import com.yuchoi.upik.editor.PlacedSticker
@@ -68,12 +70,14 @@ object ImageRenderer {
         }
     }
 
-    /** Full-resolution export: colour → stickers → downscale. Never modifies [source]. */
+    /** Full-resolution export: colour → stickers → crop → downscale. Never modifies [source]. */
     suspend fun renderExport(
         source: Bitmap,
         lut: Lut3D?,
         vignette: Float,
         stickers: List<PlacedSticker>,
+        crop: CropRect?,
+        cropRatio: Float?,
         resize: ResizeSpec,
     ): Bitmap {
         var out = applyColor(source, lut, vignette)
@@ -83,6 +87,14 @@ object ImageRenderer {
                     ?: throw IllegalStateException("Bitmap 복사 실패")
             }
             drawStickers(Canvas(out), out.width, out.height, stickers)
+        }
+        if (crop != null) {
+            val area = CropMath.toPixels(crop, out.width, out.height, cropRatio)
+            if (area.width != out.width || area.height != out.height) {
+                val cropped = Bitmap.createBitmap(out, area.x, area.y, area.width, area.height)
+                if (out !== source && cropped !== out) out.recycle()
+                out = cropped
+            }
         }
         val target = ResizeMath.target(out.width, out.height, resize)
         if (target.width != out.width || target.height != out.height) {
