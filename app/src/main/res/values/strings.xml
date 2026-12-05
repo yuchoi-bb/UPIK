@@ -21,6 +21,32 @@
     </string-array>
     <string name="status_idle">사진을 선택하세요</string>
     <string name="status_loaded">원본 %1$d×%2$d</string>
+    <string name="status_loaded_date">원본 %1$d×%2$d · 촬영 %3$s</string>
+    <string name="strava">Strava</string>
+
+    <string name="strava_title_no_date">날짜 선택</string>
+    <string name="strava_no_exif_date">사진에 촬영 날짜 정보가 없어요. 날짜를 골라 주세요.</string>
+    <string name="strava_photo_time"> · 사진 %1$s</string>
+    <string name="strava_change_date">날짜 변경</string>
+    <string name="strava_connect">Strava 연결</string>
+    <string name="strava_retry">다시 시도</string>
+    <string name="strava_need_connect">Strava에 연결하면 이 날짜의 기록을 볼 수 있어요.</string>
+    <string name="strava_not_configured">Strava API 키가 없습니다. local.properties에 strava.clientId와 strava.clientSecret을 넣고 다시 빌드하세요 (README 참고).</string>
+    <string name="strava_connecting">Strava 연결 중…</string>
+    <string name="strava_connect_failed">Strava 연결에 실패했어요. 승인할 때 \'활동 보기\' 권한을 허용해 주세요.</string>
+    <string name="strava_loading">Strava에서 불러오는 중…</string>
+    <string name="strava_old_loading">%1$d일 전의 오래된 기록이라 Strava에서 불러와야 해요. 잠시만 기다려 주세요…</string>
+    <string name="strava_old_loaded">오래된 기록을 불러왔어요</string>
+    <string name="strava_loaded">Strava에서 불러옴</string>
+    <string name="strava_from_cache">저장된 기록</string>
+    <string name="strava_count">기록 %1$d개 · %2$s</string>
+    <string name="strava_none">이 날짜에는 Strava 기록이 없어요 · %1$s</string>
+    <string name="strava_rate_limited">Strava 요청 한도를 넘었어요. 15분쯤 뒤에 다시 시도해 주세요.</string>
+    <string name="strava_network_error">네트워크 오류로 불러오지 못했어요.</string>
+    <string name="strava_error">불러오기 실패 (%1$s)</string>
+    <string name="strava_showing_cache">%1$s 저장된 기록을 보여드려요.</string>
+    <string name="workout_meta">%1$s · %2$s–%3$s</string>
+    <string name="workout_photo_badge">📷 사진 시간대</string>
     <string name="status_basic">기본 보정 중…</string>
     <string name="status_ai">AI 모델 불러오는 중…</string>
     <string name="status_ai_progress">AI 업스케일 중… 타일 %1$d / %2$d</string>
