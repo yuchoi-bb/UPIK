@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -18,6 +19,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -29,6 +35,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.yuchoi.upik.core.crop.CropRect
+import com.yuchoi.upik.core.erase.BrushStroke
+import com.yuchoi.upik.core.erase.EraseMath
 import com.yuchoi.upik.core.strava.GraphLayout
 import com.yuchoi.upik.editor.PlacedSticker
 import com.yuchoi.upik.editor.ResizeHandle
@@ -56,6 +64,7 @@ private class CanvasLayout(val imageBox: Rect, val visible: Rect)
  *   it while the opposite side stays put. Graph stickers stretch freely (width and height
  *   apart), the others keep their shape.
  * - Crop mode: the whole photo with the crop frame; drag moves it, pinch resizes it.
+ * - Erase mode: one finger paints (red) over what should be removed.
  * - Otherwise a cropped photo is shown cropped.
  */
 @Composable
@@ -73,6 +82,10 @@ fun EditorCanvas(
     onResizeSticker: (id: Long, cx: Float, cy: Float, widthFrac: Float, aspect: Float?) -> Unit,
     onTransformCrop: (dx: Float, dy: Float, zoom: Float) -> Unit,
     modifier: Modifier = Modifier,
+    eraseEditing: Boolean = false,
+    eraseStrokes: List<BrushStroke> = emptyList(),
+    eraseBrushDp: Float = 28f,
+    onAddEraseStroke: (BrushStroke) -> Unit = {},
 ) {
     val shown = if (showOriginal) original else preview
     val image = remember(shown) { shown?.asImageBitmap() }
@@ -86,10 +99,43 @@ fun EditorCanvas(
     val currentOnTransform by rememberUpdatedState(onTransformSticker)
     val currentOnResize by rememberUpdatedState(onResizeSticker)
     val currentOnCrop by rememberUpdatedState(onTransformCrop)
+    val currentBrushDp by rememberUpdatedState(eraseBrushDp)
+    val currentOnAddStroke by rememberUpdatedState(onAddEraseStroke)
+    // Stroke being painted right now, in image fractions.
+    val livePoints = remember { mutableStateListOf<Pair<Float, Float>>() }
 
     Canvas(
         modifier = modifier
             .background(CanvasBackground)
+            .pointerInput(eraseEditing) {
+                if (!eraseEditing) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val imageSize = currentImageSize ?: return@awaitEachGesture
+                    val container = Size(size.width.toFloat(), size.height.toFloat())
+                    val box = layoutFor(container, imageSize, currentViewCrop).imageBox
+                    if (box.width <= 0f || box.height <= 0f) return@awaitEachGesture
+                    fun frac(p: Offset) = ((p.x - box.left) / box.width) to ((p.y - box.top) / box.height)
+                    val radius = EraseMath.radiusFraction(currentBrushDp.dp.toPx(), box.width)
+                    livePoints.clear()
+                    livePoints.add(frac(down.position))
+                    down.consume()
+                    var multi = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.changes.count { it.pressed } > 1) multi = true
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        if (change.positionChanged()) {
+                            livePoints.add(frac(change.position))
+                            change.consume()
+                        }
+                    }
+                    // A second finger cancels the stroke (e.g. an accidental touch).
+                    if (!multi && livePoints.isNotEmpty()) currentOnAddStroke(BrushStroke(livePoints.toList(), radius))
+                    livePoints.clear()
+                }
+            }
             .pointerInput(stickerEditing, cropEditing) {
                 if (!stickerEditing && !cropEditing) return@pointerInput
                 awaitEachGesture {
@@ -194,7 +240,9 @@ fun EditorCanvas(
                 dstSize = IntSize(box.width.roundToInt(), box.height.roundToInt()),
                 filterQuality = FilterQuality.Medium,
             )
-            if (!showOriginal) {
+            if (eraseEditing && !showOriginal) {
+                drawEraseStrokes(eraseStrokes, livePoints, currentBrushDp.dp.toPx() / box.width, box)
+            } else if (!showOriginal) {
                 val stroke = 1.5.dp.toPx()
                 for (s in stickers) {
                     drawSticker(s, box, selected = stickerEditing && s.id == selectedStickerId, strokeWidth = stroke)
@@ -210,6 +258,38 @@ fun EditorCanvas(
 }
 
 private val HandleTouchRadius = 24.dp
+
+private val EraseColor = Color(0xFFFF3B30)
+
+/** Painted strokes as one half-transparent red layer (overlaps don't get darker). */
+private fun DrawScope.drawEraseStrokes(
+    strokes: List<BrushStroke>,
+    live: List<Pair<Float, Float>>,
+    liveRadius: Float,
+    box: Rect,
+) {
+    if (strokes.isEmpty() && live.isEmpty()) return
+    drawIntoCanvas { canvas ->
+        canvas.saveLayer(box, Paint().apply { alpha = 0.5f })
+        fun drawStroke(points: List<Pair<Float, Float>>, radius: Float) {
+            if (points.isEmpty()) return
+            val r = radius * box.width
+            val pts = points.map { (x, y) -> Offset(box.left + x * box.width, box.top + y * box.height) }
+            if (pts.size == 1) {
+                drawCircle(EraseColor, r, pts[0])
+            } else {
+                val path = Path().apply {
+                    moveTo(pts[0].x, pts[0].y)
+                    for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
+                }
+                drawPath(path, EraseColor, style = Stroke(width = 2 * r, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+        }
+        for (st in strokes) drawStroke(st.points, st.radius)
+        drawStroke(live, liveRadius)
+        canvas.restore()
+    }
+}
 
 /** Edge handles are left out when that side is shorter than this (corners stay usable). */
 private val MinEdgeHandleSide = 64.dp

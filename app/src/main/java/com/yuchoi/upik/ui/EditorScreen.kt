@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Healing
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Crop
@@ -218,6 +219,10 @@ fun EditorScreen(vm: EditorViewModel) {
                         onTransformSticker = vm::transformSticker,
                         onResizeSticker = vm::resizeSticker,
                         onTransformCrop = vm::transformCrop,
+                        eraseEditing = state.tool == EditorTool.ERASE,
+                        eraseStrokes = state.erase.strokes,
+                        eraseBrushDp = state.erase.brushDp,
+                        onAddEraseStroke = vm::addEraseStroke,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
@@ -339,6 +344,7 @@ private val EditorTool.label: String
         EditorTool.FILTER -> "필터"
         EditorTool.ADJUST -> "조정"
         EditorTool.UPSCALE -> "화질"
+        EditorTool.ERASE -> "지우기"
         EditorTool.STICKER -> "스티커"
         EditorTool.CROP -> "자르기"
         EditorTool.RESIZE -> "크기"
@@ -349,6 +355,7 @@ private val EditorTool.icon: ImageVector
         EditorTool.FILTER -> Icons.Filled.PhotoFilter
         EditorTool.ADJUST -> Icons.Filled.Tune
         EditorTool.UPSCALE -> Icons.Filled.AutoFixHigh
+        EditorTool.ERASE -> Icons.Filled.Healing
         EditorTool.STICKER -> Icons.Filled.EmojiEmotions
         EditorTool.CROP -> Icons.Filled.Crop
         EditorTool.RESIZE -> Icons.Filled.PhotoSizeSelectLarge

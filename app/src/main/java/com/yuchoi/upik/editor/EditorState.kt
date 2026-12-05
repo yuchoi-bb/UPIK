@@ -11,6 +11,7 @@ import com.yuchoi.upik.core.crop.CropAspect
 import com.yuchoi.upik.core.crop.CropMath
 import com.yuchoi.upik.core.crop.MarginFill
 import com.yuchoi.upik.core.crop.CropRect
+import com.yuchoi.upik.core.erase.BrushStroke
 import com.yuchoi.upik.core.image.ExportFormat
 import com.yuchoi.upik.core.resize.PixelSize
 import com.yuchoi.upik.core.resize.ResizeMath
@@ -25,7 +26,7 @@ import com.yuchoi.upik.core.update.AppUpdate
 import com.yuchoi.upik.data.StickerAsset
 import java.time.LocalDateTime
 
-enum class EditorTool { FILTER, ADJUST, UPSCALE, STICKER, CROP, RESIZE }
+enum class EditorTool { FILTER, ADJUST, UPSCALE, ERASE, STICKER, CROP, RESIZE }
 
 /** A sticker placed on the current photo. */
 data class PlacedSticker(
@@ -99,6 +100,20 @@ data class UpscaleUiState(
     val error: String? = null,
     /** Total factor applied so far (e.g. 4 after ×4), null when not upscaled. */
     val appliedFactor: Int? = null,
+    /** False once the photo was changed after the upscale (e.g. erased), so it can't be undone. */
+    val canUndo: Boolean = true,
+)
+
+/** State of the AI eraser ("지우기"). */
+data class EraseUiState(
+    /** Painted, not yet erased strokes. */
+    val strokes: List<BrushStroke> = emptyList(),
+    /** Brush radius on screen, in dp. */
+    val brushDp: Float = 28f,
+    val running: Boolean = false,
+    /** Number of erases that can be undone. */
+    val undoCount: Int = 0,
+    val error: String? = null,
 )
 
 enum class StravaStage { SETUP, LOGIN, LOADING, LIST, GENERATING, ERROR }
@@ -181,6 +196,7 @@ data class EditorState(
     val strava: StravaUiState = StravaUiState(),
     val stravaSession: StravaSession? = null,
     val upscale: UpscaleUiState = UpscaleUiState(),
+    val erase: EraseUiState = EraseUiState(),
     val updatePrompt: UpdatePrompt? = null,
     /** Version the user chose to skip while editing; cleared when the photo is closed. */
     val skippedUpdateVersion: Int? = null,

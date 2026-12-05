@@ -33,6 +33,9 @@ import com.yuchoi.upik.core.strava.render.StravaStickerBuilder
 import com.yuchoi.upik.core.strava.render.StravaStickerRenderer
 import com.yuchoi.upik.core.update.UpdateMath
 import com.yuchoi.upik.core.upscale.OnnxUpscaler
+import com.yuchoi.upik.core.erase.ErasePatch
+import com.yuchoi.upik.core.erase.OnnxEraser
+import com.yuchoi.upik.core.erase.BrushStroke
 import com.yuchoi.upik.data.LutRepository
 import com.yuchoi.upik.data.StickerAsset
 import com.yuchoi.upik.data.StickerRepository
@@ -86,6 +89,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var marginBaseThumb: Bitmap? = null
     private var marginJob: Job? = null
 
+    private var eraser: OnnxEraser? = null
+    private var eraseJob: Job? = null
+    /** Original pixels of each erase, newest last, for "지우기 되돌리기". */
+    private val eraseHistory = ArrayDeque<ErasePatch>()
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             val custom = runCatching { lutRepo.list() }.getOrDefault(emptyList())
@@ -119,6 +127,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         upscaleJob?.cancel()
         preUpscaleSource = null
         clearMarginBase()
+        resetErase()
         _state.update { it.copy(isLoading = true) }
         viewModelScope.launch {
             try {
@@ -150,6 +159,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         margin = null,
                         marginBusy = false,
                         upscale = UpscaleUiState(),
+                        erase = EraseUiState(brushDp = it.erase.brushDp),
                         tool = EditorTool.FILTER,
                         stravaSession = null,
                     )
@@ -169,6 +179,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         upscaleJob?.cancel()
         preUpscaleSource = null
         clearMarginBase()
+        resetErase()
         thumbBase = null
         _state.update {
             it.copy(
@@ -954,7 +965,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val s = _state.value
         // With margins the photo itself is upscaled and the margins made again afterwards.
         val source = marginBase ?: s.source ?: return
-        if (s.upscale.running || s.marginBusy) return
+        if (s.upscale.running || s.marginBusy || s.erase.running) return
         updateUpscale { it.copy(running = true, progress = 0f, factor = factor, error = null) }
         upscaleJob = viewModelScope.launch {
             try {
@@ -967,7 +978,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     BitmapOps.downscaleToLongEdge(shown.first, BitmapIO.PREVIEW_EDGE)
                 }
                 thumbBase = withContext(Dispatchers.Default) { BitmapOps.downscaleToLongEdge(preview, THUMB_EDGE) }
-                if (preUpscaleSource == null) preUpscaleSource = source
+                if (preUpscaleSource == null && s.upscale.canUndo) preUpscaleSource = source
+                resetErase()
                 _state.update {
                     it.copy(
                         source = shown.first,
@@ -975,7 +987,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         preview = preview,
                         margin = shown.second,
                         filterThumbs = emptyMap(),
-                        upscale = UpscaleUiState(appliedFactor = (it.upscale.appliedFactor ?: 1) * factor),
+                        upscale = UpscaleUiState(
+                            appliedFactor = (it.upscale.appliedFactor ?: 1) * factor,
+                            canUndo = preUpscaleSource != null,
+                        ),
                         message = UiMessage("화질 개선 완료 · ${result.width} × ${result.height}"),
                     )
                 }
@@ -997,8 +1012,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /** Restores the photo from before the first upscale. */
     fun undoUpscale() {
         val original = preUpscaleSource ?: return
-        if (_state.value.upscale.running || _state.value.marginBusy) return
+        if (_state.value.upscale.running || _state.value.marginBusy || _state.value.erase.running) return
         preUpscaleSource = null
+        resetErase()
         viewModelScope.launch {
             val shown = withContext(Dispatchers.Default) { withMargins(original, _state.value.margin) }
             val preview = withContext(Dispatchers.Default) {
@@ -1024,6 +1040,107 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(upscale = transform(it.upscale)) }
     }
 
+    // ---------------------------------------------------------------- AI eraser
+
+    fun addEraseStroke(stroke: BrushStroke) {
+        if (_state.value.erase.running) return
+        updateErase { it.copy(strokes = it.strokes + stroke, error = null) }
+    }
+
+    fun undoEraseStroke() = updateErase { it.copy(strokes = it.strokes.dropLast(1)) }
+
+    fun clearEraseStrokes() = updateErase { it.copy(strokes = emptyList()) }
+
+    fun setEraseBrush(dp: Float) = updateErase { it.copy(brushDp = dp) }
+
+    /** Removes what is painted, filling it in from its surroundings with the on-device model. */
+    fun applyErase() {
+        val s = _state.value
+        val source = s.source ?: return
+        val strokes = s.erase.strokes
+        if (strokes.isEmpty() || s.erase.running || s.upscale.running || s.marginBusy) return
+        updateErase { it.copy(running = true, error = null) }
+        eraseJob = viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.Default) {
+                    val engine = eraser ?: OnnxEraser(getApplication<Application>()).also { eraser = it }
+                    engine.erase(source, strokes)
+                }
+                if (result == null) {
+                    updateErase { it.copy(running = false, strokes = emptyList()) }
+                    return@launch
+                }
+                eraseHistory.addLast(result.second)
+                while (eraseHistory.size > MAX_ERASE_UNDO) eraseHistory.removeFirst()
+                showErased(result.first)
+                updateErase { it.copy(running = false, strokes = emptyList(), undoCount = eraseHistory.size) }
+            } catch (e: CancellationException) {
+                updateErase { it.copy(running = false) }
+                throw e
+            } catch (t: Throwable) {
+                updateErase { it.copy(running = false, error = errorText("지우지 못했어요", t)) }
+            }
+        }
+    }
+
+    /** Puts back what the last erase removed. */
+    fun undoErase() {
+        val s = _state.value
+        val source = s.source ?: return
+        if (s.erase.running || eraseHistory.isEmpty()) return
+        val patch = eraseHistory.removeLast()
+        updateErase { it.copy(running = true) }
+        eraseJob = viewModelScope.launch {
+            try {
+                val restored = withContext(Dispatchers.Default) { OnnxEraser.applyPatch(source, patch) }
+                showErased(restored)
+            } finally {
+                updateErase { it.copy(running = false, undoCount = eraseHistory.size) }
+            }
+        }
+    }
+
+    /** Makes [bitmap] (same size as the source) the photo, keeping everything else. */
+    private suspend fun showErased(bitmap: Bitmap) {
+        val margin = _state.value.margin
+        withContext(Dispatchers.Default) {
+            if (margin != null && marginBase != null) {
+                val p = margin.padding
+                val base = marginBase!!
+                val photo = Bitmap.createBitmap(bitmap, p.left, p.top, base.width, base.height)
+                marginBase = photo
+                val basePreview = BitmapOps.downscaleToLongEdge(photo, BitmapIO.PREVIEW_EDGE)
+                marginBasePreview = basePreview
+                marginBaseThumb = BitmapOps.downscaleToLongEdge(basePreview, THUMB_EDGE)
+            }
+        }
+        val preview = withContext(Dispatchers.Default) { BitmapOps.downscaleToLongEdge(bitmap, BitmapIO.PREVIEW_EDGE) }
+        thumbBase = withContext(Dispatchers.Default) { BitmapOps.downscaleToLongEdge(preview, THUMB_EDGE) }
+        // The photo before the upscale no longer matches: don't offer to undo the upscale.
+        preUpscaleSource = null
+        _state.update {
+            it.copy(
+                source = bitmap,
+                previewSource = preview,
+                preview = preview,
+                filterThumbs = emptyMap(),
+                upscale = it.upscale.copy(canUndo = false),
+            )
+        }
+        refreshAfterSourceChange()
+    }
+
+    /** Forgets painted strokes and erase history (the photo's size or content changed). */
+    private fun resetErase() {
+        eraseJob?.cancel()
+        eraseHistory.clear()
+        _state.update { it.copy(erase = it.erase.copy(strokes = emptyList(), undoCount = 0, running = false, error = null)) }
+    }
+
+    private fun updateErase(transform: (EraseUiState) -> EraseUiState) {
+        _state.update { it.copy(erase = transform(it.erase)) }
+    }
+
     // ---------------------------------------------------------------- crop
 
     /**
@@ -1035,13 +1152,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun setCropAspect(aspect: CropAspect) {
         val s = _state.value
         val current = s.source ?: return
-        if (s.upscale.running) return
+        if (s.upscale.running || s.erase.running) return
         val base = marginBase ?: current
         val ratio = aspect.ratio
         val fill = ratio != null && s.cropFill && !MarginFill.padding(base.width, base.height, ratio).isZero
         marginJob?.cancel()
         if (!fill) {
             val hadMargin = s.margin != null
+            if (hadMargin) resetErase()
             _state.update { st -> applyFormat(removeMargin(st), aspect).copy(marginBusy = false) }
             if (hadMargin) {
                 clearMarginBase()
@@ -1050,6 +1168,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         if (s.margin?.ratio == ratio && s.cropAspect == aspect && s.crop == null) return
+        resetErase()
         _state.update { it.copy(marginBusy = true) }
         marginJob = viewModelScope.launch {
             try {
@@ -1311,11 +1430,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         upscaler?.close()
         upscaler = null
+        eraser?.close()
+        eraser = null
         super.onCleared()
     }
 
     private companion object {
         const val THUMB_EDGE = 200
+        const val MAX_ERASE_UNDO = 10
         const val UPDATE_CHECK_INTERVAL_MS = 10 * 60 * 1000L
     }
 }

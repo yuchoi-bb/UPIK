@@ -79,6 +79,7 @@ import com.yuchoi.upik.editor.EditorTool
 import com.yuchoi.upik.editor.EditorViewModel
 import com.yuchoi.upik.editor.StravaSession
 import com.yuchoi.upik.editor.UpscaleUiState
+import com.yuchoi.upik.editor.EraseUiState
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -142,6 +143,15 @@ fun ToolPanel(
                         )
                     }
                 }
+                EditorTool.ERASE -> ErasePanel(
+                    state = state.erase,
+                    blocked = state.upscale.running || state.marginBusy,
+                    onBrush = vm::setEraseBrush,
+                    onUndoStroke = vm::undoEraseStroke,
+                    onClear = vm::clearEraseStrokes,
+                    onApply = vm::applyErase,
+                    onUndo = vm::undoErase,
+                )
                 EditorTool.CROP -> CropPanel(
                     aspect = state.cropAspect,
                     outputSize = state.outputSize,
@@ -488,7 +498,7 @@ private fun UpscalePanel(
                 }
             }
         }
-        if (state.appliedFactor != null) {
+        if (state.appliedFactor != null && state.canUndo) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "×${state.appliedFactor} 적용됨",
@@ -501,6 +511,67 @@ private fun UpscalePanel(
         }
         state.error?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+// ------------------------------------------------------------------ AI eraser
+
+@Composable
+private fun ErasePanel(
+    state: EraseUiState,
+    blocked: Boolean,
+    onBrush: (Float) -> Unit,
+    onUndoStroke: () -> Unit,
+    onClear: () -> Unit,
+    onApply: () -> Unit,
+    onUndo: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        if (state.running) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text("AI로 지우는 중…", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            return@Column
+        }
+        HintText(
+            if (state.strokes.isEmpty()) {
+                "지울 곳을 손가락으로 칠하세요 · 주변 배경으로 자연스럽게 채워요"
+            } else {
+                "조금 넉넉하게 칠하면 더 깨끗하게 지워져요"
+            },
+        )
+        ValueSlider(
+            label = "붓 크기",
+            value = state.brushDp,
+            range = 10f..60f,
+            onChange = onBrush,
+            display = { "${it.roundToInt()}" },
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            TextButton(onClick = onUndoStroke, enabled = state.strokes.isNotEmpty()) { Text("한 획 취소") }
+            TextButton(onClick = onClear, enabled = state.strokes.isNotEmpty()) { Text("모두 지움") }
+            Spacer(Modifier.weight(1f))
+            if (state.undoCount > 0) {
+                TextButton(onClick = onUndo) { Text("되돌리기") }
+            }
+            Button(onClick = onApply, enabled = state.strokes.isNotEmpty() && !blocked) { Text("지우기") }
+        }
+        state.error?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
         }
     }
 }
