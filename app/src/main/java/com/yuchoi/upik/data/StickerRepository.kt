@@ -20,6 +20,7 @@ data class StickerAsset(val path: String, val thumbnail: Bitmap)
 class StickerRepository(context: Context) {
 
     private val resolver = context.contentResolver
+    private val assets = context.assets
     private val dir = File(context.filesDir, "stickers")
 
     private val fullCache = object : LruCache<String, Bitmap>(64 * 1024) {
@@ -28,11 +29,31 @@ class StickerRepository(context: Context) {
 
     fun list(): List<StickerAsset> {
         dir.mkdirs()
+        seedBuiltIns()
         val files = dir.listFiles { f -> f.isFile && f.extension.equals("png", ignoreCase = true) }
             ?: return emptyList()
         return files.sortedByDescending { it.lastModified() }.mapNotNull { file ->
             BitmapIO.decodeFile(file, THUMB_EDGE)?.let { StickerAsset(file.absolutePath, it) }
         }
+    }
+
+    /**
+     * Copies the bundled stickers (UPIK watermark logos, black and white) into the library
+     * once, so they can be placed, used in templates and deleted like imported ones.
+     */
+    private fun seedBuiltIns() {
+        val marker = File(dir, SEED_MARKER)
+        if (marker.exists()) return
+        val names = runCatching { assets.list(BUILT_IN_DIR) }.getOrNull().orEmpty()
+        for (name in names.sortedDescending()) {
+            if (!name.endsWith(".png", ignoreCase = true)) continue
+            val file = File(dir, name)
+            if (file.exists()) continue
+            runCatching {
+                assets.open("$BUILT_IN_DIR/$name").use { input -> FileOutputStream(file).use { input.copyTo(it) } }
+            }.onFailure { file.delete() }
+        }
+        runCatching { marker.createNewFile() }
     }
 
     fun import(uri: Uri): StickerAsset {
@@ -66,5 +87,7 @@ class StickerRepository(context: Context) {
     companion object {
         const val THUMB_EDGE = 192
         const val MAX_EDGE = 1024
+        private const val BUILT_IN_DIR = "stickers"
+        private const val SEED_MARKER = ".seeded_v1"
     }
 }
