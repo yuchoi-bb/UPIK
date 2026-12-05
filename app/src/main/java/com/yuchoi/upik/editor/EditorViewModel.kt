@@ -46,7 +46,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -56,6 +60,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import java.util.concurrent.atomic.AtomicLong
 
+@OptIn(FlowPreview::class)
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
 
     private val stickerRepo = StickerRepository(application)
@@ -94,6 +99,110 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /** Original pixels of each erase, newest last, for "지우기 되돌리기". */
     private val eraseHistory = ArrayDeque<ErasePatch>()
 
+    /** Edit history for "이전" / "이후": [current] is what is on screen now. */
+    private val undoStack = ArrayDeque<EditSnapshot>()
+    private val redoStack = ArrayDeque<EditSnapshot>()
+    private var current: EditSnapshot? = null
+
+    init {
+        // Every edit that stays put for a moment becomes a step (a slider drag or a pinch
+        // counts once, not for every frame). Changes made by "이전" / "이후" match [current]
+        // and are skipped.
+        viewModelScope.launch {
+            _state
+                .map { s -> if (s.hasImage && !s.isBusyForHistory) EditKey.of(s) else null }
+                .distinctUntilChanged()
+                .debounce(HISTORY_SETTLE_MS)
+                .collect { key -> if (key != null) recordStep(key) }
+        }
+    }
+
+    private fun recordStep(key: EditKey) {
+        val now = current
+        if (now != null && now.key == key) return
+        val snapshot = EditSnapshot(
+            key = key,
+            previewSource = _state.value.previewSource,
+            thumbBase = thumbBase,
+            marginBase = marginBase,
+            marginBasePreview = marginBasePreview,
+            marginBaseThumb = marginBaseThumb,
+            preUpscaleSource = preUpscaleSource,
+            upscale = _state.value.upscale.copy(running = false, progress = 0f, error = null),
+        )
+        if (now != null) {
+            undoStack.addLast(now)
+            while (undoStack.size > MAX_HISTORY) undoStack.removeFirst()
+            redoStack.clear()
+        }
+        current = snapshot
+        publishHistory()
+    }
+
+    /** "이전": goes back one edit. */
+    fun undo() {
+        if (_state.value.isBusyForHistory) return
+        val target = undoStack.removeLastOrNull() ?: return
+        current?.let { redoStack.addLast(it) }
+        restore(target)
+    }
+
+    /** "이후": does again what "이전" took back. */
+    fun redo() {
+        if (_state.value.isBusyForHistory) return
+        val target = redoStack.removeLastOrNull() ?: return
+        current?.let { undoStack.addLast(it) }
+        restore(target)
+    }
+
+    private fun restore(target: EditSnapshot) {
+        val s = _state.value
+        current = target
+        marginJob?.cancel()
+        resetErase()
+        thumbBase = target.thumbBase
+        marginBase = target.marginBase
+        marginBasePreview = target.marginBasePreview
+        marginBaseThumb = target.marginBaseThumb
+        preUpscaleSource = target.preUpscaleSource
+        val k = target.key
+        val sourceChanged = s.source !== k.source
+        _state.update {
+            it.copy(
+                source = k.source,
+                previewSource = target.previewSource,
+                preview = if (sourceChanged) target.previewSource else it.preview,
+                filterThumbs = if (sourceChanged) emptyMap() else it.filterThumbs,
+                filterId = k.filterId,
+                filterIntensity = k.filterIntensity,
+                adjust = k.adjust,
+                stickers = k.stickers,
+                selectedStickerId = it.selectedStickerId?.takeIf { id -> k.stickers.any { st -> st.id == id } },
+                resize = k.resize,
+                cropAspect = k.cropAspect,
+                crop = k.crop,
+                cropFill = k.cropFill,
+                margin = k.margin,
+                upscale = target.upscale,
+                stravaSession = null,
+            )
+        }
+        publishHistory()
+        requestPreview()
+        if (sourceChanged) buildThumbnails(_state.value.filters)
+    }
+
+    private fun clearHistory() {
+        undoStack.clear()
+        redoStack.clear()
+        current = null
+        publishHistory()
+    }
+
+    private fun publishHistory() {
+        _state.update { it.copy(canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty()) }
+    }
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             val custom = runCatching { lutRepo.list() }.getOrDefault(emptyList())
@@ -128,6 +237,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         preUpscaleSource = null
         clearMarginBase()
         resetErase()
+        clearHistory()
         _state.update { it.copy(isLoading = true) }
         viewModelScope.launch {
             try {
@@ -180,6 +290,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         preUpscaleSource = null
         clearMarginBase()
         resetErase()
+        clearHistory()
         thumbBase = null
         _state.update {
             it.copy(
@@ -1465,6 +1576,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private companion object {
         const val THUMB_EDGE = 200
         const val MAX_ERASE_UNDO = 10
+        const val MAX_HISTORY = 30
+        const val HISTORY_SETTLE_MS = 400L
 
         /** Graph bitmap pixels per visible width for default placements (≈ 1200 px over 62 %). */
         const val DEFAULT_GRAPH_PX_PER_WIDTH = 1900f

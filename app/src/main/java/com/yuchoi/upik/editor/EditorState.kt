@@ -197,6 +197,9 @@ data class EditorState(
     val stravaSession: StravaSession? = null,
     val upscale: UpscaleUiState = UpscaleUiState(),
     val erase: EraseUiState = EraseUiState(),
+    /** "이전" / "이후" (undo / redo of edits) are available. */
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
     val updatePrompt: UpdatePrompt? = null,
     /** Version the user chose to skip while editing; cleared when the photo is closed. */
     val skippedUpdateVersion: Int? = null,
@@ -230,3 +233,43 @@ data class EditorState(
     val selectedSticker: PlacedSticker?
         get() = stickers.firstOrNull { it.id == selectedStickerId }
 }
+
+/**
+ * The parts of the editor that "이전" / "이후" bring back. Bitmaps compare by identity, so
+ * a step is recorded only when something really changed.
+ */
+data class EditKey(
+    val source: Bitmap?,
+    val filterId: String,
+    val filterIntensity: Float,
+    val adjust: Adjustments,
+    val stickers: List<PlacedSticker>,
+    val resize: ResizeSpec,
+    val cropAspect: CropAspect,
+    val crop: CropRect?,
+    val cropFill: Boolean,
+    val margin: MarginInfo?,
+) {
+    companion object {
+        fun of(s: EditorState) = EditKey(
+            s.source, s.filterId, s.filterIntensity, s.adjust, s.stickers, s.resize,
+            s.cropAspect, s.crop, s.cropFill, s.margin,
+        )
+    }
+}
+
+/** One step of the edit history: [key] plus what the view model keeps beside the state. */
+class EditSnapshot(
+    val key: EditKey,
+    val previewSource: Bitmap?,
+    val thumbBase: Bitmap?,
+    val marginBase: Bitmap?,
+    val marginBasePreview: Bitmap?,
+    val marginBaseThumb: Bitmap?,
+    val preUpscaleSource: Bitmap?,
+    val upscale: UpscaleUiState,
+)
+
+/** Work in progress whose result shouldn't be split into history steps. */
+val EditorState.isBusyForHistory: Boolean
+    get() = isLoading || isSaving || upscale.running || marginBusy || erase.running

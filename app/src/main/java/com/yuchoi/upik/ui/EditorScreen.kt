@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Spacer
@@ -167,7 +168,8 @@ fun EditorScreen(vm: EditorViewModel) {
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("UPIK") },
+                // While editing on a phone the room goes to the buttons.
+                title = { if (!state.hasImage || sideLayout) Text("UPIK") },
                 navigationIcon = {
                     if (state.hasImage) {
                         IconButton(onClick = { showCloseDialog = true }) {
@@ -177,6 +179,16 @@ fun EditorScreen(vm: EditorViewModel) {
                 },
                 actions = {
                     if (state.hasImage) {
+                        TextButton(
+                            onClick = vm::undo,
+                            enabled = state.canUndo,
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                        ) { Text("이전") }
+                        TextButton(
+                            onClick = vm::redo,
+                            enabled = state.canRedo,
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                        ) { Text("이후") }
                         HoldToCompareButton(onHoldChange = { showOriginal = it })
                         IconButton(onClick = launchImagePicker) {
                             Icon(Icons.Filled.AddPhotoAlternate, contentDescription = "다른 사진 열기")
