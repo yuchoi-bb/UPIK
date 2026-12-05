@@ -15,6 +15,7 @@ import com.yuchoi.upik.core.color.Lut3D
 import com.yuchoi.upik.core.crop.CropAspect
 import com.yuchoi.upik.core.crop.CropMath
 import com.yuchoi.upik.core.crop.CropRect
+import com.yuchoi.upik.core.crop.MarginFill
 import com.yuchoi.upik.core.image.BitmapIO
 import com.yuchoi.upik.core.image.BitmapOps
 import com.yuchoi.upik.core.image.ExportFormat
@@ -23,9 +24,11 @@ import com.yuchoi.upik.core.resize.ResizeSpec
 import com.yuchoi.upik.core.strava.ActivityMatcher
 import com.yuchoi.upik.core.strava.ActivityPaging
 import com.yuchoi.upik.core.strava.ElasticStats
+import com.yuchoi.upik.core.strava.GraphLayout
 import com.yuchoi.upik.core.strava.StatsContent
 import com.yuchoi.upik.core.strava.StickerColor
 import com.yuchoi.upik.core.strava.StravaStickerKind
+import com.yuchoi.upik.core.strava.render.GraphContent
 import com.yuchoi.upik.core.strava.render.StravaStickerBuilder
 import com.yuchoi.upik.core.strava.render.StravaStickerRenderer
 import com.yuchoi.upik.core.update.UpdateMath
@@ -47,6 +50,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import java.util.concurrent.atomic.AtomicLong
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
@@ -75,6 +79,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var upscaleJob: Job? = null
     /** Source before the first upscale, for "되돌리기". */
     private var preUpscaleSource: Bitmap? = null
+
+    /** The photo itself (and its preview/thumbnail base) while margins are added around it. */
+    private var marginBase: Bitmap? = null
+    private var marginBasePreview: Bitmap? = null
+    private var marginBaseThumb: Bitmap? = null
+    private var marginJob: Job? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -108,6 +118,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         thumbsJob?.cancel()
         upscaleJob?.cancel()
         preUpscaleSource = null
+        clearMarginBase()
         _state.update { it.copy(isLoading = true) }
         viewModelScope.launch {
             try {
@@ -136,6 +147,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         resize = ResizeSpec.Original,
                         cropAspect = CropAspect.ORIGINAL,
                         crop = null,
+                        margin = null,
+                        marginBusy = false,
                         upscale = UpscaleUiState(),
                         tool = EditorTool.FILTER,
                         stravaSession = null,
@@ -155,6 +168,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         thumbsJob?.cancel()
         upscaleJob?.cancel()
         preUpscaleSource = null
+        clearMarginBase()
         thumbBase = null
         _state.update {
             it.copy(
@@ -166,6 +180,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 selectedStickerId = null,
                 stravaSession = null,
                 upscale = UpscaleUiState(),
+                margin = null,
+                marginBusy = false,
                 // A skipped update is offered again once editing is finished.
                 skippedUpdateVersion = null,
             )
@@ -369,19 +385,32 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         val kind = item.kind
                         val asset = item.assetPath
                         when {
-                            kind != null -> made[kind]?.let { StickerSlot(kind, "strava:${activity.id}:${kind.name}", it, item.transform) }
+                            kind != null -> made[kind]?.let {
+                                StickerSlot(kind, "strava:${activity.id}:${kind.name}", it, item.transform, graph = result.graphs[kind])
+                            }
                             asset != null -> assets[asset]?.let { StickerSlot(null, asset, it, item.transform) }
                             else -> null
                         }
                     }
                 } else {
                     result.stickers.map { (kind, bitmap) ->
-                        StickerSlot(kind, "strava:${activity.id}:${kind.name}", bitmap, defaultStravaTransform(kind))
+                        StickerSlot(
+                            kind, "strava:${activity.id}:${kind.name}", bitmap, defaultStravaTransform(kind),
+                            graph = result.graphs[kind],
+                        )
                     }
                 }
-                // Stats stickers are laid out for their slot width (wider = items further apart).
+                // Stats stickers are laid out for their slot width (wider = items further apart);
+                // graphs saved stretched in a template are drawn at that shape.
                 val laidOut: List<StickerSlot> = withContext(Dispatchers.Default) {
                     slots.map { slot ->
+                        val graph = slot.graph
+                        if (graph != null) {
+                            val aspect = slot.transform.aspect ?: return@map slot
+                            val w = slot.bitmap.width
+                            val h = (w * aspect).roundToInt().coerceIn(graph.minHeightPx, GraphLayout.MAX_PX)
+                            return@map slot.copy(bitmap = graph.render(w, h))
+                        }
                         val content = slot.kind?.let { ElasticStats.contentFor(it, activity, color) }
                         if (content == null) {
                             slot
@@ -417,7 +446,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     val placed = laidOut.mapIndexed { i, slot ->
                         val aspect = slot.bitmap.height.toFloat() / slot.bitmap.width
-                        val t = slot.transform.copy(widthFrac = StravaTemplates.widthForSlot(slot.kind, slot.transform.widthFrac, aspect))
+                        val width = StravaTemplates.widthForSlot(slot.kind, slot.transform.widthFrac, aspect)
+                        // Graphs keep their own box shape (they can be stretched); others follow the image.
+                        val t = slot.transform.copy(widthFrac = width, aspect = if (slot.graph != null) aspect else null)
                         PlacedSticker(
                             id = ids[i],
                             path = slot.path,
@@ -427,6 +458,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             stravaColor = if (slot.kind != null) color else null,
                             followsFrame = true,
                             content = slot.content,
+                            // Bitmap pixels per visible width stay fixed → the text keeps its size.
+                            graph = slot.graph?.withDensity(slot.bitmap.width / width),
                         )
                     }
                     st.copy(
@@ -469,6 +502,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val bitmap: Bitmap,
         val transform: StickerTransform,
         val content: StatsContent? = null,
+        val graph: GraphContent? = null,
     )
 
     /**
@@ -504,7 +538,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * Lays a stats sticker out again for its current size: a bigger sticker gets slightly
-     * bigger text and much wider gaps. Keeps going while the size changes (pinch, handle).
+     * bigger text and much wider gaps. Graph stickers are drawn again at their new size with
+     * the same text size, so only the graph grows or stretches. Keeps going while the size
+     * changes (pinch, handles).
      */
     private fun scheduleRelayout(id: Long) {
         if (relayoutJobs[id]?.isActive == true) return
@@ -512,8 +548,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             while (true) {
                 val s = _state.value
                 val sticker = s.stickers.firstOrNull { it.id == id } ?: break
-                val content = sticker.content ?: break
                 val width = sticker.transform.widthFrac / (s.crop?.width ?: 1f)
+                val graph = sticker.graph
+                if (graph != null) {
+                    val (w, h) = GraphLayout.canvasSize(
+                        graph.pxPerWidth, width, sticker.aspect, graph.minWidthPx, graph.minHeightPx,
+                    )
+                    if (abs(w - sticker.bitmap.width) <= 1 && abs(h - sticker.bitmap.height) <= 1) break
+                    val bitmap = withContext(Dispatchers.Default) { graph.render(w, h) }
+                    _state.update { st ->
+                        st.copy(stickers = st.stickers.map { if (it.id == id) it.withGraphBitmap(bitmap) else it })
+                    }
+                    continue
+                }
+                val content = sticker.content ?: break
                 if (abs(width - content.width) < 0.002f) break
                 val next = content.copy(width = width)
                 val bitmap = withContext(Dispatchers.Default) { StravaStickerRenderer.elasticStats(next, width) }
@@ -851,6 +899,33 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (zoom != 1f) scheduleRelayout(id)
     }
 
+    /**
+     * Result of dragging one of the eight handles: new centre ([cx], [cy] as fractions of the
+     * image), width (fraction of the image width) and, for graphs, the new box [aspect].
+     */
+    fun resizeSticker(id: Long, cx: Float, cy: Float, widthFrac: Float, aspect: Float?) {
+        _state.update { s ->
+            s.copy(
+                stickers = s.stickers.map {
+                    if (it.id == id) {
+                        it.copy(
+                            transform = it.transform.copy(
+                                cx = cx.coerceIn(-0.25f, 1.25f),
+                                cy = cy.coerceIn(-0.25f, 1.25f),
+                                widthFrac = widthFrac.coerceIn(StickerGeometry.MIN_WIDTH, StickerGeometry.MAX_WIDTH),
+                                aspect = if (it.graph != null && aspect != null) aspect else it.transform.aspect,
+                            ),
+                        )
+                    } else {
+                        it
+                    }
+                },
+                stravaSession = s.stravaSession?.touched(id),
+            )
+        }
+        scheduleRelayout(id)
+    }
+
     fun flipSelectedSticker() {
         _state.update { s ->
             s.copy(
@@ -877,8 +952,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /** Upscales the photo ×[factor] on the device. Filters, stickers and crop are kept. */
     fun startUpscale(factor: Int) {
         val s = _state.value
-        val source = s.source ?: return
-        if (s.upscale.running) return
+        // With margins the photo itself is upscaled and the margins made again afterwards.
+        val source = marginBase ?: s.source ?: return
+        if (s.upscale.running || s.marginBusy) return
         updateUpscale { it.copy(running = true, progress = 0f, factor = factor, error = null) }
         upscaleJob = viewModelScope.launch {
             try {
@@ -886,16 +962,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     val engine = upscaler ?: OnnxUpscaler(getApplication<Application>()).also { upscaler = it }
                     engine.upscale(source, factor) { p -> updateUpscale { it.copy(progress = p) } }
                 }
+                val shown = withContext(Dispatchers.Default) { withMargins(result, _state.value.margin) }
                 val preview = withContext(Dispatchers.Default) {
-                    BitmapOps.downscaleToLongEdge(result, BitmapIO.PREVIEW_EDGE)
+                    BitmapOps.downscaleToLongEdge(shown.first, BitmapIO.PREVIEW_EDGE)
                 }
                 thumbBase = withContext(Dispatchers.Default) { BitmapOps.downscaleToLongEdge(preview, THUMB_EDGE) }
                 if (preUpscaleSource == null) preUpscaleSource = source
                 _state.update {
                     it.copy(
-                        source = result,
+                        source = shown.first,
                         previewSource = preview,
                         preview = preview,
+                        margin = shown.second,
                         filterThumbs = emptyMap(),
                         upscale = UpscaleUiState(appliedFactor = (it.upscale.appliedFactor ?: 1) * factor),
                         message = UiMessage("화질 개선 완료 · ${result.width} × ${result.height}"),
@@ -919,18 +997,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /** Restores the photo from before the first upscale. */
     fun undoUpscale() {
         val original = preUpscaleSource ?: return
-        if (_state.value.upscale.running) return
+        if (_state.value.upscale.running || _state.value.marginBusy) return
         preUpscaleSource = null
         viewModelScope.launch {
+            val shown = withContext(Dispatchers.Default) { withMargins(original, _state.value.margin) }
             val preview = withContext(Dispatchers.Default) {
-                BitmapOps.downscaleToLongEdge(original, BitmapIO.PREVIEW_EDGE)
+                BitmapOps.downscaleToLongEdge(shown.first, BitmapIO.PREVIEW_EDGE)
             }
             thumbBase = withContext(Dispatchers.Default) { BitmapOps.downscaleToLongEdge(preview, THUMB_EDGE) }
             _state.update {
                 it.copy(
-                    source = original,
+                    source = shown.first,
                     previewSource = preview,
                     preview = preview,
+                    margin = shown.second,
                     filterThumbs = emptyMap(),
                     upscale = UpscaleUiState(),
                 )
@@ -947,32 +1027,172 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     // ---------------------------------------------------------------- crop
 
     /**
-     * Picks a crop format. Instagram formats also switch the save size to 1080px wide
-     * (unless the user already chose a size); "원본" undoes that.
+     * Picks a format. With "여백 채우기" ([EditorState.cropFill]) the whole photo is kept and the
+     * missing space (top and bottom for a wide photo made 1:1) is filled with its colours;
+     * otherwise the photo is cut to the format. Instagram formats also switch the save size to
+     * 1080px wide (unless the user already chose a size); "원본" undoes that.
      */
     fun setCropAspect(aspect: CropAspect) {
-        _state.update { s ->
-            val src = s.source ?: return@update s
-            val ratio = aspect.ratio
-            if (ratio == null) {
-                s.copy(
-                    cropAspect = aspect,
-                    crop = null,
-                    resize = if (s.resize == ResizeSpec.INSTAGRAM) ResizeSpec.Original else s.resize,
-                    stickers = keepInFrame(s.stickers, s.crop, null),
-                    stravaSession = s.stravaSession?.changed(),
-                )
-            } else {
-                val crop = CropMath.initial(src.width, src.height, ratio)
-                s.copy(
-                    cropAspect = aspect,
-                    crop = crop,
-                    resize = if (s.resize == ResizeSpec.Original) ResizeSpec.INSTAGRAM else s.resize,
-                    stickers = keepInFrame(s.stickers, s.crop, crop),
-                    stravaSession = s.stravaSession?.changed(),
-                )
+        val s = _state.value
+        val current = s.source ?: return
+        if (s.upscale.running) return
+        val base = marginBase ?: current
+        val ratio = aspect.ratio
+        val fill = ratio != null && s.cropFill && !MarginFill.padding(base.width, base.height, ratio).isZero
+        marginJob?.cancel()
+        if (!fill) {
+            val hadMargin = s.margin != null
+            _state.update { st -> applyFormat(removeMargin(st), aspect).copy(marginBusy = false) }
+            if (hadMargin) {
+                clearMarginBase()
+                refreshAfterSourceChange()
+            }
+            return
+        }
+        if (s.margin?.ratio == ratio && s.cropAspect == aspect && s.crop == null) return
+        _state.update { it.copy(marginBusy = true) }
+        marginJob = viewModelScope.launch {
+            try {
+                val (extended, pad) = withContext(Dispatchers.Default) { BitmapOps.extendToRatio(base, ratio!!) }
+                val basePreview = marginBasePreview ?: _state.value.previewSource
+                val baseThumb = marginBaseThumb ?: thumbBase
+                val preview = withContext(Dispatchers.Default) {
+                    BitmapOps.downscaleToLongEdge(extended, BitmapIO.PREVIEW_EDGE)
+                }
+                val thumb = withContext(Dispatchers.Default) { BitmapOps.downscaleToLongEdge(preview, THUMB_EDGE) }
+                _state.update { st ->
+                    val photo = removeMargin(st)
+                    st.copy(
+                        source = extended,
+                        previewSource = preview,
+                        preview = preview,
+                        filterThumbs = emptyMap(),
+                        margin = MarginInfo(ratio!!, pad),
+                        marginBusy = false,
+                        cropAspect = aspect,
+                        crop = null,
+                        resize = if (st.resize == ResizeSpec.Original) ResizeSpec.INSTAGRAM else st.resize,
+                        stickers = moveStickers(
+                            photo.stickers, base.width, base.height, null, photo.crop,
+                            extended.width, extended.height, pad, null,
+                        ),
+                        stravaSession = st.stravaSession?.changed(),
+                    )
+                }
+                marginBase = base
+                marginBasePreview = basePreview
+                marginBaseThumb = baseThumb
+                thumbBase = thumb
+                refreshAfterSourceChange()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _state.update { it.copy(marginBusy = false, message = UiMessage(errorText("여백을 만들지 못했어요", t))) }
             }
         }
+    }
+
+    /** "여백 채우기" ↔ "자르기"; the current format is applied again the new way. */
+    fun setCropFill(fill: Boolean) {
+        val s = _state.value
+        if (s.cropFill == fill) return
+        _state.update { it.copy(cropFill = fill) }
+        if (s.cropAspect.ratio != null) setCropAspect(s.cropAspect)
+    }
+
+    /** Crop (or no crop) for [aspect] on a state without margins. */
+    private fun applyFormat(s: EditorState, aspect: CropAspect): EditorState {
+        val src = s.source ?: return s
+        val ratio = aspect.ratio
+        return if (ratio == null) {
+            s.copy(
+                cropAspect = aspect,
+                crop = null,
+                resize = if (s.resize == ResizeSpec.INSTAGRAM) ResizeSpec.Original else s.resize,
+                stickers = keepInFrame(s.stickers, s.crop, null),
+                stravaSession = s.stravaSession?.changed(),
+            )
+        } else {
+            val crop = CropMath.initial(src.width, src.height, ratio)
+            s.copy(
+                cropAspect = aspect,
+                crop = crop,
+                resize = if (s.resize == ResizeSpec.Original) ResizeSpec.INSTAGRAM else s.resize,
+                stickers = keepInFrame(s.stickers, s.crop, crop),
+                stravaSession = s.stravaSession?.changed(),
+            )
+        }
+    }
+
+    /** [s] with the margins taken off again: the photo itself, stickers on the same spots. */
+    private fun removeMargin(s: EditorState): EditorState {
+        val margin = s.margin ?: return s
+        val base = marginBase ?: return s
+        val extended = s.source ?: return s
+        val preview = marginBasePreview ?: return s
+        return s.copy(
+            source = base,
+            previewSource = preview,
+            preview = preview,
+            filterThumbs = emptyMap(),
+            margin = null,
+            crop = null,
+            stickers = moveStickers(
+                s.stickers, extended.width, extended.height, margin.padding, s.crop,
+                base.width, base.height, null, null,
+            ),
+        )
+    }
+
+    /**
+     * Moves stickers to a source of another size. Frame-anchored ones keep their place in the
+     * visible frame ([fromCrop] → [toCrop]); the others stay on the same spot of the photo,
+     * which sits inside the margins [fromPad] / [toPad] (null = no margins).
+     */
+    private fun moveStickers(
+        stickers: List<PlacedSticker>,
+        fromW: Int,
+        fromH: Int,
+        fromPad: MarginFill.Padding?,
+        fromCrop: CropRect?,
+        toW: Int,
+        toH: Int,
+        toPad: MarginFill.Padding?,
+        toCrop: CropRect?,
+    ): List<PlacedSticker> = stickers.map {
+        val t = if (it.followsFrame) {
+            StickerGeometry.fromCropSpace(StickerGeometry.toCropSpace(it.transform, fromCrop), toCrop)
+        } else {
+            StickerGeometry.reproject(
+                it.transform, fromW, fromH, fromPad?.left ?: 0, fromPad?.top ?: 0,
+                toW, toH, toPad?.left ?: 0, toPad?.top ?: 0,
+            )
+        }
+        it.copy(transform = t)
+    }
+
+    /** [photo] with the current margins made again (after an upscale or its undo). */
+    private fun withMargins(photo: Bitmap, margin: MarginInfo?): Pair<Bitmap, MarginInfo?> {
+        if (margin == null) return photo to null
+        val (extended, pad) = BitmapOps.extendToRatio(photo, margin.ratio)
+        marginBase = photo
+        val preview = BitmapOps.downscaleToLongEdge(photo, BitmapIO.PREVIEW_EDGE)
+        marginBasePreview = preview
+        marginBaseThumb = BitmapOps.downscaleToLongEdge(preview, THUMB_EDGE)
+        return extended to margin.copy(padding = pad)
+    }
+
+    private fun clearMarginBase() {
+        marginJob?.cancel()
+        marginBaseThumb?.let { thumbBase = it }
+        marginBase = null
+        marginBasePreview = null
+        marginBaseThumb = null
+    }
+
+    private fun refreshAfterSourceChange() {
+        requestPreview()
+        buildThumbnails(_state.value.filters)
     }
 
     /** Moves ([dx]/[dy] as fractions of the image) and scales ([zoom]) the crop frame. */

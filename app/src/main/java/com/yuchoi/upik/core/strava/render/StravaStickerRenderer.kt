@@ -133,6 +133,81 @@ object StravaStickerRenderer {
         return bitmap
     }
 
+    // ------------------------------------------------------------ resizable graphs
+    // Text is drawn at a fixed pixel size, so a graph rendered at a bigger size has a bigger
+    // plot area but the same text size. The minimum sizes keep the text inside the sticker.
+
+    private const val MIN_PLOT = 60f
+
+    fun graphContent(
+        series: Series,
+        caption: String?,
+        color: StickerColor,
+        yRange: ClosedFloatingPointRange<Double>? = null,
+    ): GraphContent {
+        val pad = 20f
+        var minW = 240f
+        var minH = pad * 2 + MIN_PLOT
+        if (caption != null) {
+            val paint = textPaint(color, 50f, CAPTION_FACE, alpha = 255)
+            val fm = paint.fontMetrics
+            minW = max(minW, paint.measureText(caption) + pad * 2)
+            minH += fm.descent - fm.ascent + 18f
+        }
+        return GraphContent(
+            render = { w, h -> graph(series, caption, color, w, h, yRange) },
+            minWidthPx = ceil(minW).toInt(),
+            minHeightPx = ceil(minH).toInt(),
+        )
+    }
+
+    fun combinedContent(
+        elevation: Series,
+        heartrate: Series,
+        elevationCaption: String?,
+        heartrateCaption: String?,
+        color: StickerColor,
+        elevationRange: ClosedFloatingPointRange<Double>? = null,
+    ): GraphContent {
+        val pad = 20f
+        var minH = pad * 2 + MIN_PLOT
+        if (elevationCaption != null || heartrateCaption != null) {
+            // The legend shrinks to fit the width, so only its full height matters here.
+            val fm = textPaint(color, 46f, CAPTION_FACE, alpha = 255).fontMetrics
+            minH += fm.descent - fm.ascent + 18f
+        }
+        return GraphContent(
+            render = { w, h ->
+                combinedGraph(elevation, heartrate, elevationCaption, heartrateCaption, color, w, h, elevationRange)
+            },
+            minWidthPx = 480,
+            minHeightPx = ceil(minH).toInt(),
+        )
+    }
+
+    fun axisContent(
+        series: Series,
+        name: String,
+        topLabel: String,
+        bottomLabel: String,
+        yRange: ClosedFloatingPointRange<Double>,
+        color: StickerColor,
+    ): GraphContent {
+        val pad = 12f
+        val nameText = textPaint(color, 34f, CAPTION_FACE, alpha = 255)
+        val valueText = textPaint(color, 34f, LABEL_FACE, alpha = 235)
+        val fm = valueText.fontMetrics
+        val labelHeight = fm.descent - fm.ascent
+        val labelsWidth = valueText.measureText(topLabel) + 14f + nameText.measureText(name)
+        val minW = max(260f, max(labelsWidth, valueText.measureText(bottomLabel)) + pad * 2 + 2f)
+        val minH = 2 * (pad + labelHeight + 14f) + MIN_PLOT
+        return GraphContent(
+            render = { w, h -> axisGraph(series, name, topLabel, bottomLabel, yRange, color, w, h) },
+            minWidthPx = ceil(minW).toInt(),
+            minHeightPx = ceil(minH).toInt(),
+        )
+    }
+
     /** Keeps the y of x,y pairs inside [top]..[bottom]. */
     private fun clampY(pts: FloatArray, top: Float, bottom: Float) {
         var i = 1

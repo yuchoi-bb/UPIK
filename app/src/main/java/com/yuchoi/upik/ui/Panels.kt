@@ -145,7 +145,11 @@ fun ToolPanel(
                 EditorTool.CROP -> CropPanel(
                     aspect = state.cropAspect,
                     outputSize = state.outputSize,
+                    fill = state.cropFill,
+                    filled = state.margin != null,
+                    busy = state.marginBusy,
                     onAspect = vm::setCropAspect,
+                    onFill = vm::setCropFill,
                 )
                 EditorTool.RESIZE -> {
                     val base = state.baseSize
@@ -154,6 +158,7 @@ fun ToolPanel(
                             sourceWidth = base.width,
                             sourceHeight = base.height,
                             cropped = state.crop != null,
+                            filled = state.margin != null,
                             originalWidth = state.originalWidth,
                             originalHeight = state.originalHeight,
                             spec = state.resize,
@@ -503,6 +508,146 @@ private fun UpscalePanel(
 // ------------------------------------------------------------------ crop
 
 @Composable
+private fun CropPanel(
+    aspect: CropAspect,
+    outputSize: PixelSize?,
+    /** Formats keep the whole photo and fill the missing space (true) or cut it (false). */
+    fill: Boolean,
+    /** Margins are currently added. */
+    filled: Boolean,
+    busy: Boolean,
+    onAspect: (CropAspect) -> Unit,
+    onFill: (Boolean) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        HintText(
+            when {
+                busy -> "여백을 채우는 중…"
+                aspect.ratio == null -> "인스타 비율을 고르세요 · 고르면 저장 크기가 가로 1080으로 맞춰져요"
+                filled -> "사진 전체가 들어가도록 빈 곳을 사진 색으로 채웠어요"
+                fill -> "사진이 이미 이 비율이에요"
+                else -> "드래그로 위치 · 두 손가락으로 크기 조절"
+            },
+        )
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = fill,
+                onClick = { onFill(true) },
+                enabled = !busy,
+                label = { Text("여백 채우기") },
+            )
+            FilterChip(
+                selected = !fill,
+                onClick = { onFill(false) },
+                enabled = !busy,
+                label = { Text("자르기") },
+            )
+        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(CropAspect.entries, key = { it.name }) { a ->
+                FilterChip(
+                    selected = a == aspect,
+                    onClick = { onAspect(a) },
+                    enabled = !busy,
+                    label = { Text(if (a.ratio == null) a.label else "${a.label} ${a.description}") },
+                )
+            }
+        }
+        if (outputSize != null) {
+            Text(
+                "저장 크기  ${outputSize.width} × ${outputSize.height}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+    }
+}
+
+// ------------------------------------------------------------------ resize
+
+// ------------------------------------------------------------------ AI upscale
+
+@Composable
+private fun UpscalePanel(
+    width: Int,
+    height: Int,
+    state: UpscaleUiState,
+    onStart: (Int) -> Unit,
+    onCancel: () -> Unit,
+    onUndo: () -> Unit,
+) {
+    val choices = UpscaleMath.choices(width, height, BitmapIO.MAX_EDIT_EDGE)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        if (state.running) {
+            Text(
+                "AI 화질 개선 중… ${(state.progress * 100).roundToInt()}%",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "폰 안에서 처리해요. 사진 크기에 따라 1~3분 걸릴 수 있어요.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onCancel) { Text("취소") }
+            }
+            return@Column
+        }
+        Text(
+            "흐리거나 작은 사진을 AI로 선명하게 키워요 · 지금 $width × $height",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        if (choices.isEmpty()) {
+            Text(
+                "이미 충분히 큰 사진이에요 (최대 ${BitmapIO.MAX_EDIT_EDGE}px). 작은 사진에서 효과가 커요.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                choices.forEach { c ->
+                    Button(onClick = { onStart(c.factor) }) {
+                        Text("×${c.factor}  ${c.outWidth}×${c.outHeight}")
+                    }
+                }
+            }
+        }
+        if (state.appliedFactor != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "×${state.appliedFactor} 적용됨",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onUndo) { Text("되돌리기") }
+            }
+        }
+        state.error?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+// ------------------------------------------------------------------ crop
+
+@Composable
 private fun CropPanel(aspect: CropAspect, outputSize: PixelSize?, onAspect: (CropAspect) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         HintText(
@@ -544,6 +689,8 @@ private fun ResizePanel(
     sourceWidth: Int,
     sourceHeight: Int,
     cropped: Boolean,
+    /** Margins were added to fit a format. */
+    filled: Boolean,
     originalWidth: Int,
     originalHeight: Int,
     spec: ResizeSpec,
@@ -555,7 +702,7 @@ private fun ResizePanel(
         is ResizeSpec.Percent -> spec.percent
         is ResizeSpec.LongEdge, is ResizeSpec.Width -> (output.width * 100f / sourceWidth).roundToInt()
     }
-    val capped = !cropped && originalWidth > 0 &&
+    val capped = !cropped && !filled && originalWidth > 0 &&
         max(originalWidth, originalHeight) > max(sourceWidth, sourceHeight)
     Column(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 16.dp)) {
@@ -563,6 +710,7 @@ private fun ResizePanel(
             Text(
                 when {
                     cropped -> "자른 크기 $sourceWidth × $sourceHeight"
+                    filled -> "여백 포함 $sourceWidth × $sourceHeight"
                     capped -> "원본 $originalWidth × $originalHeight · 편집 해상도 $sourceWidth × $sourceHeight"
                     else -> "원본 $sourceWidth × $sourceHeight"
                 },

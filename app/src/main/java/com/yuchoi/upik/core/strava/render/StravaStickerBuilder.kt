@@ -18,6 +18,8 @@ class StravaStickerResult(
     val stickers: List<Pair<StravaStickerKind, Bitmap>>,
     /** Requested stickers that could not be made because the activity lacks that data. */
     val skipped: List<StravaStickerKind>,
+    /** Graph stickers, so they can be drawn again when resized (text keeps its size). */
+    val graphs: Map<StravaStickerKind, GraphContent> = emptyMap(),
 )
 
 /** A pace (or speed) graph ready to draw: series on its scale, scale labels, caption. */
@@ -32,6 +34,11 @@ private class PaceView(
 
 object StravaStickerBuilder {
 
+    /** Default bitmap sizes (same as before graphs became resizable). */
+    private val LINE_SIZE = 1200 to 440
+    private val COMBINED_SIZE = 1200 to 480
+    private val CARD_SIZE = 1400 to 400
+
     /** Renders [kinds] (route always in Strava orange; the rest in [color]). */
     fun build(
         activity: StravaActivity,
@@ -41,6 +48,7 @@ object StravaStickerBuilder {
     ): StravaStickerResult {
         val made = mutableListOf<Pair<StravaStickerKind, Bitmap>>()
         val skipped = mutableListOf<StravaStickerKind>()
+        val graphs = HashMap<StravaStickerKind, GraphContent>()
         val elevation by lazy { streams?.let { GraphMath.elevationSeries(it) } }
         val heartrate by lazy { streams?.let { GraphMath.heartrateSeries(it) } }
         val speed by lazy { streams?.let { GraphMath.speedSeries(it) } }
@@ -100,94 +108,106 @@ object StravaStickerBuilder {
 
         // ---- card graphs (scale on the right, labels from the raw data where possible)
 
-        fun heartrateCard(): Bitmap? {
+        fun heartrateCard(): GraphContent? {
             val series = heartrate ?: return null
             val raw = streams?.heartrate?.filter { it > 0 }.orEmpty()
             val lo = raw.minOrNull()?.toDouble() ?: series.ys.min()
             val hi = raw.maxOrNull()?.toDouble() ?: series.ys.max()
-            return StravaStickerRenderer.axisGraph(
+            return StravaStickerRenderer.axisContent(
                 series, "심박수", "${hi.roundToInt()} bpm", "${lo.roundToInt()} bpm", lo..hi, color,
             )
         }
 
-        fun elevationCard(): Bitmap? {
+        fun elevationCard(): GraphContent? {
             val series = elevation ?: return null
             // Flat runs keep a minimum scale so they don't look hilly.
             val range = GraphMath.elevationRange(series)
-            return StravaStickerRenderer.axisGraph(
+            return StravaStickerRenderer.axisContent(
                 series, "고도", "${range.endInclusive.roundToInt()} m", "${range.start.roundToInt()} m", range, color,
             )
         }
 
-        fun paceCard(): Bitmap? = paceView()?.let {
-            StravaStickerRenderer.axisGraph(it.series, it.name, it.topLabel, it.bottomLabel, it.range, color)
+        fun paceCard(): GraphContent? = paceView()?.let {
+            StravaStickerRenderer.axisContent(it.series, it.name, it.topLabel, it.bottomLabel, it.range, color)
         }
 
         /** A card graph slot falls back to another card graph the activity has data for. */
-        fun cardGraph(order: List<StravaStickerKind>): Bitmap? {
+        fun cardGraph(order: List<StravaStickerKind>): GraphContent? {
             for (k in order) {
                 if (k != order.first() && k in kinds) continue
-                val bitmap = when (k) {
+                val content = when (k) {
                     StravaStickerKind.PACE_CARD -> paceCard()
                     StravaStickerKind.HEARTRATE_CARD -> heartrateCard()
                     StravaStickerKind.ELEVATION_CARD -> elevationCard()
                     else -> null
                 }
-                if (bitmap != null) return bitmap
+                if (content != null) return content
             }
             return null
         }
 
         for (kind in kinds) {
-            val bitmap: Bitmap? = when (kind) {
-                StravaStickerKind.ROUTE ->
-                    GraphMath.routePoints(streams, activity.summaryPolyline)?.let { StravaStickerRenderer.route(it) }
+            // Graphs are kept as content so they can be drawn again at another size.
+            val graph: Pair<GraphContent, Pair<Int, Int>>? = when (kind) {
                 StravaStickerKind.ELEVATION -> elevation?.let {
-                    StravaStickerRenderer.graph(
+                    StravaStickerRenderer.graphContent(
                         it, StravaFormat.elevationCaption(activity), color, yRange = GraphMath.elevationRange(it),
-                    )
+                    ) to LINE_SIZE
                 }
                 StravaStickerKind.PACE ->
-                    paceView()?.let { StravaStickerRenderer.graph(it.series, it.caption, color, yRange = it.range) }
+                    paceView()?.let { StravaStickerRenderer.graphContent(it.series, it.caption, color, yRange = it.range) to LINE_SIZE }
                 StravaStickerKind.HEARTRATE ->
-                    heartrate?.let { StravaStickerRenderer.graph(it, heartrateCaption(), color) }
+                    heartrate?.let { StravaStickerRenderer.graphContent(it, heartrateCaption(), color) to LINE_SIZE }
                 StravaStickerKind.COMBINED -> {
                     val e = elevation
                     val h = heartrate
                     when {
-                        e != null && h != null -> StravaStickerRenderer.combinedGraph(
+                        e != null && h != null -> StravaStickerRenderer.combinedContent(
                             e, h, StravaFormat.elevationCaption(activity), heartrateCaption(), color,
                             elevationRange = GraphMath.elevationRange(e),
-                        )
+                        ) to COMBINED_SIZE
                         // Only one series available: still fill the slot with that graph.
-                        e != null -> StravaStickerRenderer.graph(
+                        e != null -> StravaStickerRenderer.graphContent(
                             e, StravaFormat.elevationCaption(activity), color, yRange = GraphMath.elevationRange(e),
-                        )
-                        h != null -> StravaStickerRenderer.graph(h, heartrateCaption(), color)
+                        ) to LINE_SIZE
+                        h != null -> StravaStickerRenderer.graphContent(h, heartrateCaption(), color) to LINE_SIZE
                         else -> null
                     }
                 }
-                StravaStickerKind.STATS, StravaStickerKind.STATS_CARD -> {
-                    val content = ElasticStats.contentFor(kind, activity, color)
-                    content?.let { StravaStickerRenderer.elasticStats(it, it.width) }
-                }
-                StravaStickerKind.TITLE ->
-                    StravaStickerRenderer.title(activity.name.ifBlank { StravaFormat.sportLabel(activity.sportType) }, color)
-                StravaStickerKind.INFO -> StravaStickerRenderer.info(
-                    StravaFormat.sportLabel(activity.sportType),
-                    activity.startLocal?.let { StravaFormat.dateTime(it) },
-                    color,
-                )
                 StravaStickerKind.PACE_CARD -> cardGraph(
                     listOf(StravaStickerKind.PACE_CARD, StravaStickerKind.HEARTRATE_CARD, StravaStickerKind.ELEVATION_CARD),
-                )
+                )?.let { it to CARD_SIZE }
                 StravaStickerKind.HEARTRATE_CARD -> cardGraph(
                     listOf(StravaStickerKind.HEARTRATE_CARD, StravaStickerKind.PACE_CARD, StravaStickerKind.ELEVATION_CARD),
-                )
-                StravaStickerKind.ELEVATION_CARD -> elevationCard()
+                )?.let { it to CARD_SIZE }
+                StravaStickerKind.ELEVATION_CARD -> elevationCard()?.let { it to CARD_SIZE }
+                else -> null
+            }
+            val bitmap: Bitmap? = if (graph != null) {
+                val (content, size) = graph
+                graphs[kind] = content
+                content.render(size.first, size.second)
+            } else {
+                when (kind) {
+                    StravaStickerKind.ROUTE ->
+                        GraphMath.routePoints(streams, activity.summaryPolyline)?.let { StravaStickerRenderer.route(it) }
+                    StravaStickerKind.STATS, StravaStickerKind.STATS_CARD -> {
+                        val content = ElasticStats.contentFor(kind, activity, color)
+                        content?.let { StravaStickerRenderer.elasticStats(it, it.width) }
+                    }
+                    StravaStickerKind.TITLE ->
+                        StravaStickerRenderer.title(activity.name.ifBlank { StravaFormat.sportLabel(activity.sportType) }, color)
+                    StravaStickerKind.INFO -> StravaStickerRenderer.info(
+                        StravaFormat.sportLabel(activity.sportType),
+                        activity.startLocal?.let { StravaFormat.dateTime(it) },
+                        color,
+                    )
+                    // Graph kinds without data end up here.
+                    else -> null
+                }
             }
             if (bitmap != null) made += kind to bitmap else skipped += kind
         }
-        return StravaStickerResult(made, skipped)
+        return StravaStickerResult(made, skipped, graphs)
     }
 }

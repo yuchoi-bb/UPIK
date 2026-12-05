@@ -29,11 +29,16 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.yuchoi.upik.core.crop.CropRect
+import com.yuchoi.upik.core.strava.GraphLayout
 import com.yuchoi.upik.editor.PlacedSticker
+import com.yuchoi.upik.editor.ResizeHandle
 import com.yuchoi.upik.editor.StickerGeometry
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private val CanvasBackground = Color(0xFF09090B)
 
@@ -46,8 +51,10 @@ private class CanvasLayout(val imageBox: Rect, val visible: Rect)
 
 /**
  * Shows the photo with stickers drawn live on top.
- * - Sticker mode: tap selects, drag moves, two-finger pinch/twist scales and rotates,
- *   and dragging the round handle at the selected sticker's corner resizes it with one finger.
+ * - Sticker mode: tap selects, drag moves, two-finger pinch/twist scales and rotates.
+ *   The selected sticker has eight handles (corners and edge middles); dragging one resizes
+ *   it while the opposite side stays put. Graph stickers stretch freely (width and height
+ *   apart), the others keep their shape.
  * - Crop mode: the whole photo with the crop frame; drag moves it, pinch resizes it.
  * - Otherwise a cropped photo is shown cropped.
  */
@@ -63,6 +70,7 @@ fun EditorCanvas(
     cropEditing: Boolean,
     onSelectSticker: (Long?) -> Unit,
     onTransformSticker: (id: Long, dx: Float, dy: Float, zoom: Float, rotation: Float) -> Unit,
+    onResizeSticker: (id: Long, cx: Float, cy: Float, widthFrac: Float, aspect: Float?) -> Unit,
     onTransformCrop: (dx: Float, dy: Float, zoom: Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -76,6 +84,7 @@ fun EditorCanvas(
     val currentViewCrop by rememberUpdatedState(viewCrop)
     val currentOnSelect by rememberUpdatedState(onSelectSticker)
     val currentOnTransform by rememberUpdatedState(onTransformSticker)
+    val currentOnResize by rememberUpdatedState(onResizeSticker)
     val currentOnCrop by rememberUpdatedState(onTransformCrop)
 
     Canvas(
@@ -92,32 +101,53 @@ fun EditorCanvas(
 
                     var stickerId: Long? = null
                     if (!cropEditing) {
-                        // One-finger resize: drag the selected sticker's corner handle.
+                        // One-finger resize: drag one of the selected sticker's eight handles.
                         val selected = currentStickers.firstOrNull { it.id == currentSelectedId }
-                        if (selected != null) {
-                            val (hx, hy) = StickerGeometry.handlePosition(
-                                selected.transform, selected.aspect, box.left, box.top, box.width, box.height,
+                        val handle = selected?.let {
+                            hitHandle(it, box, down.position, HandleTouchRadius.toPx(), MinEdgeHandleSide.toPx())
+                        }
+                        if (selected != null && handle != null) {
+                            val t0 = selected.transform
+                            val w0 = t0.widthFrac * box.width
+                            val h0 = w0 * selected.aspect
+                            val cx0 = box.left + t0.cx * box.width
+                            val cy0 = box.top + t0.cy * box.height
+                            val (hx0, hy0) = StickerGeometry.handlePosition(
+                                t0, selected.aspect, box.left, box.top, box.width, box.height, handle,
                             )
-                            if (hypot(down.position.x - hx, down.position.y - hy) <= HandleTouchRadius.toPx()) {
-                                val cx = box.left + selected.transform.cx * box.width
-                                val cy = box.top + selected.transform.cy * box.height
-                                down.consume()
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!change.pressed) break
-                                    if (change.positionChanged()) {
-                                        val zoom = StickerGeometry.handleZoom(
-                                            cx, cy,
-                                            change.previousPosition.x, change.previousPosition.y,
-                                            change.position.x, change.position.y,
-                                        )
-                                        if (zoom != 1f) currentOnTransform(selected.id, 0f, 0f, zoom, 0f)
-                                        change.consume()
-                                    }
-                                }
-                                return@awaitEachGesture
+                            // Keep the finger's offset from the handle centre so nothing jumps.
+                            val offX = down.position.x - hx0
+                            val offY = down.position.y - hy0
+                            val graph = selected.graph
+                            val visibleWidth = (currentViewCrop?.width ?: 1f) * box.width
+                            var minW = StickerGeometry.MIN_WIDTH * box.width
+                            var minH = 0f
+                            if (graph != null) {
+                                minW = max(minW, GraphLayout.minVisibleFraction(graph.minWidthPx, graph.pxPerWidth) * visibleWidth)
+                                minH = GraphLayout.minVisibleFraction(graph.minHeightPx, graph.pxPerWidth) * visibleWidth
                             }
+                            down.consume()
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                if (change.positionChanged()) {
+                                    val r = StickerGeometry.resizeFromHandle(
+                                        cx0, cy0, w0, h0, t0.rotation, handle,
+                                        change.position.x - offX, change.position.y - offY,
+                                        free = graph != null, minWidth = minW, minHeight = minH,
+                                    )
+                                    currentOnResize(
+                                        selected.id,
+                                        (r.centerX - box.left) / box.width,
+                                        (r.centerY - box.top) / box.height,
+                                        r.width / box.width,
+                                        if (graph != null) r.height / r.width else null,
+                                    )
+                                    change.consume()
+                                }
+                            }
+                            return@awaitEachGesture
                         }
                         val padding = 16.dp.toPx()
                         stickerId = currentStickers.lastOrNull { s ->
@@ -174,32 +204,70 @@ fun EditorCanvas(
         if (cropEditing && crop != null) drawCropFrame(box, crop)
         // Drawn outside the crop clip so it stays reachable at the edges.
         if (stickerEditing && !showOriginal) {
-            stickers.firstOrNull { it.id == selectedStickerId }?.let { drawResizeHandle(it, box) }
+            stickers.firstOrNull { it.id == selectedStickerId }?.let { drawResizeHandles(it, box) }
         }
     }
 }
 
-private val HandleTouchRadius = 26.dp
+private val HandleTouchRadius = 24.dp
 
-/** Round handle with a diagonal double arrow at the sticker's bottom-right corner. */
-private fun DrawScope.drawResizeHandle(s: PlacedSticker, box: Rect) {
-    val (x, y) = StickerGeometry.handlePosition(s.transform, s.aspect, box.left, box.top, box.width, box.height)
-    val c = Offset(x, y)
-    val r = 11.dp.toPx()
-    drawCircle(Color.Black.copy(alpha = 0.35f), radius = r + 1.5.dp.toPx(), center = c)
-    drawCircle(Color.White, radius = r, center = c)
+/** Edge handles are left out when that side is shorter than this (corners stay usable). */
+private val MinEdgeHandleSide = 64.dp
+
+/** Handles shown for [s]: corners always, edge middles only on sides long enough. */
+private fun visibleHandles(s: PlacedSticker, box: Rect, minSide: Float): List<ResizeHandle> {
+    val w = s.transform.widthFrac * box.width
+    val h = w * s.aspect
+    return ResizeHandle.entries.filter { handle ->
+        when {
+            handle.isCorner -> true
+            handle.hy == 0 -> h >= minSide // left / right sit on the vertical sides
+            else -> w >= minSide
+        }
+    }
+}
+
+/** The handle under [p] (the nearest one within [radius]), if any. */
+private fun hitHandle(s: PlacedSticker, box: Rect, p: Offset, radius: Float, minSide: Float): ResizeHandle? =
+    visibleHandles(s, box, minSide)
+        .map { h ->
+            val (x, y) = StickerGeometry.handlePosition(s.transform, s.aspect, box.left, box.top, box.width, box.height, h)
+            h to hypot(p.x - x, p.y - y)
+        }
+        .filter { it.second <= radius }
+        .minByOrNull { it.second }
+        ?.first
+
+/** Round handles with a double arrow pointing the way each one resizes. */
+private fun DrawScope.drawResizeHandles(s: PlacedSticker, box: Rect) {
     val dark = Color(0xFF18181B)
-    val a = 4.dp.toPx()
-    val head = 2.6.dp.toPx()
-    val w = 1.6.dp.toPx()
-    withTransform({ rotate(s.transform.rotation, pivot = c) }) {
-        val p1 = Offset(x - a, y - a)
-        val p2 = Offset(x + a, y + a)
+    val rad = Math.toRadians(s.transform.rotation.toDouble())
+    val c = cos(rad).toFloat()
+    val sn = sin(rad).toFloat()
+    for (handle in visibleHandles(s, box, MinEdgeHandleSide.toPx())) {
+        val (x, y) = StickerGeometry.handlePosition(s.transform, s.aspect, box.left, box.top, box.width, box.height, handle)
+        val center = Offset(x, y)
+        val r = (if (handle.isCorner) 10.dp else 8.dp).toPx()
+        drawCircle(Color.Black.copy(alpha = 0.35f), radius = r + 1.5.dp.toPx(), center = center)
+        drawCircle(Color.White, radius = r, center = center)
+        // Arrow along the handle's direction, turned with the sticker.
+        val len = hypot(handle.hx.toFloat(), handle.hy.toFloat())
+        val lx = handle.hx / len
+        val ly = handle.hy / len
+        val dir = Offset(lx * c - ly * sn, lx * sn + ly * c)
+        val a = r * 0.5f
+        val head = r * 0.32f
+        val w = 1.5.dp.toPx()
+        val p1 = center - dir * a
+        val p2 = center + dir * a
         drawLine(dark, p1, p2, strokeWidth = w)
-        drawLine(dark, p2, Offset(p2.x - head, p2.y), strokeWidth = w)
-        drawLine(dark, p2, Offset(p2.x, p2.y - head), strokeWidth = w)
-        drawLine(dark, p1, Offset(p1.x + head, p1.y), strokeWidth = w)
-        drawLine(dark, p1, Offset(p1.x, p1.y + head), strokeWidth = w)
+        for ((tip, back) in listOf(p2 to -dir, p1 to dir)) {
+            // Two short strokes at ±45° from the shaft.
+            val l = Offset((back.x - back.y) * 0.7071f, (back.x + back.y) * 0.7071f)
+            val rgt = Offset((back.x + back.y) * 0.7071f, (back.y - back.x) * 0.7071f)
+            drawLine(dark, tip, tip + l * head, strokeWidth = w)
+            drawLine(dark, tip, tip + rgt * head, strokeWidth = w)
+        }
     }
 }
 

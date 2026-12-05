@@ -65,6 +65,8 @@ internal fun templatesToJson(templates: List<StravaTemplate>): String {
                     .put("rotation", item.transform.rotation.toDouble())
                     .put("flipped", item.transform.flipped),
             )
+            // Stretched graphs keep their shape.
+            item.transform.aspect?.let { entry.put("aspect", it.toDouble()) }
         }
         val o = JSONObject()
             .put("id", t.id)
@@ -99,6 +101,7 @@ internal fun templatesFromJson(json: String): List<StravaTemplate> {
                     widthFrac = entry.optDouble("width", 0.35).toFloat(),
                     rotation = entry.optDouble("rotation", 0.0).toFloat(),
                     flipped = entry.optBoolean("flipped"),
+                    aspect = if (entry.has("aspect")) entry.optDouble("aspect").toFloat().takeIf { it > 0f } else null,
                 ),
             )
         }

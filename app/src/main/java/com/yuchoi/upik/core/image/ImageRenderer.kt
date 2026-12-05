@@ -59,11 +59,14 @@ object ImageRenderer {
         for (sticker in stickers) {
             val bmp = sticker.bitmap
             val t = sticker.transform
-            val scale = t.widthFrac * width / bmp.width
+            // The box may be stretched (graphs) while the bitmap is being drawn again.
+            val boxWidth = t.widthFrac * width
+            val scaleX = boxWidth / bmp.width
+            val scaleY = boxWidth * sticker.aspect / bmp.height
             matrix.reset()
             matrix.postTranslate(-bmp.width / 2f, -bmp.height / 2f)
             if (t.flipped) matrix.postScale(-1f, 1f)
-            matrix.postScale(scale, scale)
+            matrix.postScale(scaleX, scaleY)
             matrix.postRotate(t.rotation)
             matrix.postTranslate(t.cx * width, t.cy * height)
             canvas.drawBitmap(bmp, matrix, paint)

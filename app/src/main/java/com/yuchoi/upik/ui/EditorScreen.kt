@@ -216,6 +216,7 @@ fun EditorScreen(vm: EditorViewModel) {
                         cropEditing = state.tool == EditorTool.CROP,
                         onSelectSticker = vm::selectSticker,
                         onTransformSticker = vm::transformSticker,
+                        onResizeSticker = vm::resizeSticker,
                         onTransformCrop = vm::transformCrop,
                         modifier = Modifier
                             .weight(1f)

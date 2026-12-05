@@ -9,6 +9,7 @@ import com.yuchoi.upik.core.color.FilterItem
 import com.yuchoi.upik.core.color.FilterPresets
 import com.yuchoi.upik.core.crop.CropAspect
 import com.yuchoi.upik.core.crop.CropMath
+import com.yuchoi.upik.core.crop.MarginFill
 import com.yuchoi.upik.core.crop.CropRect
 import com.yuchoi.upik.core.image.ExportFormat
 import com.yuchoi.upik.core.resize.PixelSize
@@ -19,6 +20,7 @@ import com.yuchoi.upik.core.strava.StatsContent
 import com.yuchoi.upik.core.strava.StravaActivity
 import com.yuchoi.upik.core.strava.StravaStickerKind
 import com.yuchoi.upik.core.strava.StravaStickerOptions
+import com.yuchoi.upik.core.strava.render.GraphContent
 import com.yuchoi.upik.core.update.AppUpdate
 import com.yuchoi.upik.data.StickerAsset
 import java.time.LocalDateTime
@@ -42,13 +44,27 @@ data class PlacedSticker(
     val followsFrame: Boolean = false,
     /** For stats stickers: what they show, so they can be laid out again when resized. */
     val content: StatsContent? = null,
+    /**
+     * For graph stickers: drawn again when resized so the text keeps its size and only the
+     * graph grows. Graphs can also be stretched (their box aspect is in [StickerTransform.aspect]).
+     */
+    val graph: GraphContent? = null,
 ) {
-    /** Height / width of the sticker image. */
-    val aspect: Float get() = bitmap.height.toFloat() / bitmap.width.toFloat()
+    /** Height / width of the sticker box (a stretched graph may differ from its bitmap for a moment). */
+    val aspect: Float get() = transform.aspect ?: (bitmap.height.toFloat() / bitmap.width.toFloat())
 
     fun withBitmap(newBitmap: Bitmap, newContent: StatsContent?): PlacedSticker =
         copy(bitmap = newBitmap, imageBitmap = newBitmap.asImageBitmap(), content = newContent)
+
+    fun withGraphBitmap(newBitmap: Bitmap): PlacedSticker =
+        copy(bitmap = newBitmap, imageBitmap = newBitmap.asImageBitmap())
 }
+
+/**
+ * Margins added around the photo to fit a format without cropping ("여백 채우기").
+ * [padding] is in pixels of the extended source; [ratio] the format it was made for.
+ */
+data class MarginInfo(val ratio: Float, val padding: MarginFill.Padding)
 
 /**
  * Strava stickers just added (by a template or picked by hand). Until it is finished
@@ -148,6 +164,15 @@ data class EditorState(
     val cropAspect: CropAspect = CropAspect.ORIGINAL,
     /** Crop frame relative to the whole image; null = no crop. Applied after stickers. */
     val crop: CropRect? = null,
+    /**
+     * Formats keep the whole photo and fill the missing space with its colours (true), or
+     * cut the photo to the format (false).
+     */
+    val cropFill: Boolean = true,
+    /** Margins currently added around the photo (then [source] is the extended photo). */
+    val margin: MarginInfo? = null,
+    /** Margins are being made. */
+    val marginBusy: Boolean = false,
     val exportFormat: ExportFormat = ExportFormat.JPEG,
     val exportQuality: Int = 95,
     val tool: EditorTool = EditorTool.FILTER,
