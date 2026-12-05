@@ -330,11 +330,12 @@ private fun ListContent(
                         label = { Text(kind.label) },
                     )
                 }
-                if (state.options.elevation && state.options.heartrate) {
+                val o = state.options
+                if (o.heartrate && (o.pace || o.elevation)) {
                     FilterChip(
-                        selected = state.options.combineGraphs,
+                        selected = o.combineGraphs,
                         onClick = { onToggle(StravaStickerKind.COMBINED) },
-                        label = { Text("고도+심박 한 장으로") },
+                        label = { Text(if (o.pace) "페이스+심박 겹쳐 보기" else "고도+심박 겹쳐 보기") },
                     )
                 }
             }

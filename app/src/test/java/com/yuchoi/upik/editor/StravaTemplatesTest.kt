@@ -113,6 +113,15 @@ class StravaTemplatesTest {
             listOf(StravaStickerKind.ELEVATION),
             StravaStickerOptions(stats = false, route = false, heartrate = false, combineGraphs = true).kinds(),
         )
+        // With pace on, heart rate goes together with pace; elevation stays apart.
+        val withPace = StravaStickerOptions(stats = false, route = false, pace = true, combineGraphs = true)
+        assertEquals(listOf(StravaStickerKind.ELEVATION, StravaStickerKind.PACE_HEART), withPace.kinds())
+        assertTrue(withPace.isOn(StravaStickerKind.PACE_HEART))
+        assertTrue(!withPace.isOn(StravaStickerKind.COMBINED))
+        assertEquals(
+            listOf(StravaStickerKind.HEARTRATE, StravaStickerKind.PACE),
+            StravaStickerOptions(stats = false, route = false, elevation = false, pace = true).kinds(),
+        )
     }
 
     @Test

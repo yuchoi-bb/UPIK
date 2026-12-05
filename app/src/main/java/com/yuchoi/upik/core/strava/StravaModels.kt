@@ -65,6 +65,9 @@ enum class StravaStickerKind(val label: String, val needsStreams: Boolean) {
     /** Elevation (area) and heart rate (line) in one graph sticker. */
     COMBINED("고도+심박", true),
 
+    /** Pace (area) and heart rate (line coloured by zone) in one graph sticker. */
+    PACE_HEART("페이스+심박", true),
+
     /** Activity name. */
     TITLE("제목", false),
 
@@ -105,7 +108,8 @@ data class StravaStickerOptions(
         StravaStickerKind.ELEVATION -> elevation
         StravaStickerKind.HEARTRATE -> heartrate
         StravaStickerKind.ROUTE -> route
-        StravaStickerKind.COMBINED -> elevation && heartrate && combineGraphs
+        StravaStickerKind.COMBINED -> elevation && heartrate && combineGraphs && !pace
+        StravaStickerKind.PACE_HEART -> pace && heartrate && combineGraphs
         StravaStickerKind.TITLE -> title
         StravaStickerKind.INFO -> info
         StravaStickerKind.PACE -> pace
@@ -119,7 +123,7 @@ data class StravaStickerOptions(
         StravaStickerKind.ELEVATION -> copy(elevation = !elevation)
         StravaStickerKind.HEARTRATE -> copy(heartrate = !heartrate)
         StravaStickerKind.ROUTE -> copy(route = !route)
-        StravaStickerKind.COMBINED -> copy(combineGraphs = !combineGraphs)
+        StravaStickerKind.COMBINED, StravaStickerKind.PACE_HEART -> copy(combineGraphs = !combineGraphs)
         StravaStickerKind.TITLE -> copy(title = !title)
         StravaStickerKind.INFO -> copy(info = !info)
         StravaStickerKind.PACE -> copy(pace = !pace)
@@ -132,13 +136,21 @@ data class StravaStickerOptions(
     /** Stickers to make, in placement order (route, graphs, numbers). */
     fun kinds(): List<StravaStickerKind> = buildList {
         if (route) add(StravaStickerKind.ROUTE)
-        if (elevation && heartrate && combineGraphs) {
-            add(StravaStickerKind.COMBINED)
-        } else {
-            if (elevation) add(StravaStickerKind.ELEVATION)
-            if (heartrate) add(StravaStickerKind.HEARTRATE)
+        when {
+            // "한 장으로" puts heart rate together with pace when pace is on, else with elevation.
+            combineGraphs && heartrate && pace -> {
+                if (elevation) add(StravaStickerKind.ELEVATION)
+                add(StravaStickerKind.PACE_HEART)
+            }
+            combineGraphs && heartrate && elevation -> {
+                add(StravaStickerKind.COMBINED)
+            }
+            else -> {
+                if (elevation) add(StravaStickerKind.ELEVATION)
+                if (heartrate) add(StravaStickerKind.HEARTRATE)
+                if (pace) add(StravaStickerKind.PACE)
+            }
         }
-        if (pace) add(StravaStickerKind.PACE)
         if (stats) add(StravaStickerKind.STATS)
         if (title) add(StravaStickerKind.TITLE)
         if (info) add(StravaStickerKind.INFO)

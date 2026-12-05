@@ -404,9 +404,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 } else {
+                    val frameAspect = s.source?.let { src ->
+                        val c = s.crop
+                        (src.height * (c?.height ?: 1f)) / (src.width * (c?.width ?: 1f))
+                    } ?: 1f
                     result.stickers.map { (kind, bitmap) ->
                         StickerSlot(
-                            kind, "strava:${activity.id}:${kind.name}", bitmap, defaultStravaTransform(kind),
+                            kind, "strava:${activity.id}:${kind.name}", bitmap, defaultStravaTransform(kind, frameAspect),
                             graph = result.graphs[kind],
                         )
                     }
@@ -418,7 +422,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         val graph = slot.graph
                         if (graph != null) {
                             val aspect = slot.transform.aspect ?: return@map slot
-                            val w = slot.bitmap.width
+                            // Default (full-width) graphs get more pixels so the text keeps the
+                            // size it had on the old, narrower graphs.
+                            val w = if (template == null) {
+                                (DEFAULT_GRAPH_PX_PER_WIDTH * slot.transform.widthFrac).roundToInt()
+                            } else {
+                                slot.bitmap.width
+                            }
                             val h = (w * aspect).roundToInt().coerceIn(graph.minHeightPx, GraphLayout.MAX_PX)
                             return@map slot.copy(bitmap = graph.render(w, h))
                         }
@@ -648,12 +658,29 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(strava = transform(it.strava)) }
     }
 
-    /** Default spots for a portrait photo: route top-right, graphs mid, numbers at the bottom. */
+    /**
+     * Default spots: route top-right, graphs mid, numbers at the bottom. Graphs span the whole
+     * visible width; their height is a share of the visible height (so a wide photo gets
+     * flatter graphs that still don't run into each other). [frameAspect] = visible h / w.
+     */
+    private fun defaultStravaTransform(kind: StravaStickerKind, frameAspect: Float): StickerTransform {
+        // Graph height as a fraction of the visible height.
+        fun graph(cy: Float, heightShare: Float) =
+            StickerTransform(cx = 0.5f, cy = cy, widthFrac = 1f, aspect = heightShare * frameAspect)
+        return when (kind) {
+            StravaStickerKind.ELEVATION -> graph(0.56f, 0.15f)
+            StravaStickerKind.HEARTRATE -> graph(0.73f, 0.15f)
+            StravaStickerKind.PACE -> graph(0.39f, 0.15f)
+            StravaStickerKind.COMBINED, StravaStickerKind.PACE_HEART -> graph(0.66f, 0.24f)
+            else -> defaultStravaTransform(kind)
+        }
+    }
+
     private fun defaultStravaTransform(kind: StravaStickerKind): StickerTransform = when (kind) {
         StravaStickerKind.ROUTE -> StickerTransform(cx = 0.76f, cy = 0.2f, widthFrac = 0.34f)
         StravaStickerKind.ELEVATION -> StickerTransform(cx = 0.5f, cy = 0.56f, widthFrac = 0.62f)
         StravaStickerKind.HEARTRATE -> StickerTransform(cx = 0.5f, cy = 0.73f, widthFrac = 0.62f)
-        StravaStickerKind.COMBINED -> StickerTransform(cx = 0.5f, cy = 0.66f, widthFrac = 0.8f)
+        StravaStickerKind.COMBINED, StravaStickerKind.PACE_HEART -> StickerTransform(cx = 0.5f, cy = 0.66f, widthFrac = 0.8f)
         StravaStickerKind.PACE -> StickerTransform(cx = 0.5f, cy = 0.39f, widthFrac = 0.62f)
         StravaStickerKind.TITLE -> StickerTransform(cx = 0.5f, cy = 0.07f, widthFrac = 0.9f)
         StravaStickerKind.INFO -> StickerTransform(cx = 0.739f, cy = 0.42f, widthFrac = 0.5f)
@@ -1438,6 +1465,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private companion object {
         const val THUMB_EDGE = 200
         const val MAX_ERASE_UNDO = 10
+
+        /** Graph bitmap pixels per visible width for default placements (≈ 1200 px over 62 %). */
+        const val DEFAULT_GRAPH_PX_PER_WIDTH = 1900f
         const val UPDATE_CHECK_INTERVAL_MS = 10 * 60 * 1000L
     }
 }

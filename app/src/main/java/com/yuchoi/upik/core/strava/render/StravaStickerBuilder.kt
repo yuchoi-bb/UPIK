@@ -157,7 +157,22 @@ object StravaStickerBuilder {
                 StravaStickerKind.PACE ->
                     paceView()?.let { StravaStickerRenderer.graphContent(it.series, it.caption, color, yRange = it.range) to LINE_SIZE }
                 StravaStickerKind.HEARTRATE ->
-                    heartrate?.let { StravaStickerRenderer.graphContent(it, heartrateCaption(), color) to LINE_SIZE }
+                    heartrate?.let {
+                        StravaStickerRenderer.graphContent(it, heartrateCaption(), color, heartZones = true) to LINE_SIZE
+                    }
+                StravaStickerKind.PACE_HEART -> {
+                    val p = paceView()
+                    val h = heartrate
+                    when {
+                        p != null && h != null -> StravaStickerRenderer.paceHeartContent(
+                            p.series, p.range, h, p.caption, heartrateCaption(), color,
+                        ) to COMBINED_SIZE
+                        // Only one series available: still fill the slot with that graph.
+                        p != null -> StravaStickerRenderer.graphContent(p.series, p.caption, color, yRange = p.range) to LINE_SIZE
+                        h != null -> StravaStickerRenderer.graphContent(h, heartrateCaption(), color, heartZones = true) to LINE_SIZE
+                        else -> null
+                    }
+                }
                 StravaStickerKind.COMBINED -> {
                     val e = elevation
                     val h = heartrate
@@ -170,7 +185,7 @@ object StravaStickerBuilder {
                         e != null -> StravaStickerRenderer.graphContent(
                             e, StravaFormat.elevationCaption(activity), color, yRange = GraphMath.elevationRange(e),
                         ) to LINE_SIZE
-                        h != null -> StravaStickerRenderer.graphContent(h, heartrateCaption(), color) to LINE_SIZE
+                        h != null -> StravaStickerRenderer.graphContent(h, heartrateCaption(), color, heartZones = true) to LINE_SIZE
                         else -> null
                     }
                 }

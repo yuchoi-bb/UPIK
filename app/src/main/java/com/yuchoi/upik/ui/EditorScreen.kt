@@ -17,6 +17,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -58,6 +60,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -156,6 +159,10 @@ fun EditorScreen(vm: EditorViewModel) {
         }
     }
 
+    // Wide landscape screens (tablets) put the tools beside the photo instead of below it.
+    val configuration = LocalConfiguration.current
+    val sideLayout = configuration.screenWidthDp > configuration.screenHeightDp && configuration.screenWidthDp >= 600
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -188,7 +195,7 @@ fun EditorScreen(vm: EditorViewModel) {
             )
         },
         bottomBar = {
-            if (state.hasImage) ToolBar(selected = state.tool, onSelect = vm::selectTool)
+            if (state.hasImage && !sideLayout) ToolBar(selected = state.tool, onSelect = vm::selectTool)
         },
         snackbarHost = { SnackbarHost(snackbarHost) },
     ) { padding ->
@@ -205,7 +212,7 @@ fun EditorScreen(vm: EditorViewModel) {
                     onLicenses = { showLicenses = true },
                 )
             } else {
-                Column(Modifier.fillMaxSize()) {
+                val editorCanvas: @Composable (Modifier) -> Unit = { canvasModifier ->
                     EditorCanvas(
                         preview = state.preview,
                         original = state.previewSource,
@@ -223,10 +230,10 @@ fun EditorScreen(vm: EditorViewModel) {
                         eraseStrokes = state.erase.strokes,
                         eraseBrushDp = state.erase.brushDp,
                         onAddEraseStroke = vm::addEraseStroke,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
+                        modifier = canvasModifier,
                     )
+                }
+                val toolPanel: @Composable () -> Unit = {
                     ToolPanel(
                         state = state,
                         vm = vm,
@@ -235,6 +242,41 @@ fun EditorScreen(vm: EditorViewModel) {
                         onStrava = vm::openStrava,
                         onCancelTemplate = cancelTemplate,
                     )
+                }
+                if (sideLayout) {
+                    // Landscape (tablet): photo on the left, tools in a wide column on the right.
+                    Row(Modifier.fillMaxSize()) {
+                        editorCanvas(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        )
+                        Column(
+                            Modifier
+                                .width(SidePanelWidth)
+                                .fillMaxHeight()
+                                .background(MaterialTheme.colorScheme.surface),
+                        ) {
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                toolPanel()
+                            }
+                            ToolBar(selected = state.tool, onSelect = vm::selectTool)
+                        }
+                    }
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        editorCanvas(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        )
+                        toolPanel()
+                    }
                 }
             }
             if (state.isSaving || (state.isLoading && state.hasImage)) {
@@ -324,6 +366,8 @@ fun EditorScreen(vm: EditorViewModel) {
         )
     }
 }
+
+private val SidePanelWidth = 400.dp
 
 @Composable
 private fun ToolBar(selected: EditorTool, onSelect: (EditorTool) -> Unit) {

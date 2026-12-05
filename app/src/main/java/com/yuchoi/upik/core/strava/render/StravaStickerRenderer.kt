@@ -8,6 +8,7 @@ import android.graphics.Path
 import android.graphics.Shader
 import android.graphics.Typeface
 import com.yuchoi.upik.core.strava.GraphMath
+import com.yuchoi.upik.core.strava.HeartZones
 import com.yuchoi.upik.core.strava.LatLng
 import com.yuchoi.upik.core.strava.ElasticStats
 import com.yuchoi.upik.core.strava.Series
@@ -91,10 +92,12 @@ object StravaStickerRenderer {
         width: Int = 1200,
         height: Int = 440,
         yRange: ClosedFloatingPointRange<Double>? = null,
+        heartZones: Boolean = false,
     ): Bitmap {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val pad = 20f
+        val range = yRange ?: if (heartZones) HeartZones.range(series.ys, 0.08) else null
         var top = pad
         if (caption != null) {
             val paint = textPaint(color, 50f, CAPTION_FACE, alpha = 255)
@@ -103,7 +106,7 @@ object StravaStickerRenderer {
             top += (fm.descent - fm.ascent) + 18f
         }
         val bottom = height - pad
-        val pts = GraphMath.toPoints(series.xs, series.ys, pad, top, width - 2 * pad, bottom - top, yRange = yRange)
+        val pts = GraphMath.toPoints(series.xs, series.ys, pad, top, width - 2 * pad, bottom - top, yRange = range)
         if (pts.size < 4) return bitmap
         clampY(pts, top, bottom)
 
@@ -120,6 +123,16 @@ object StravaStickerRenderer {
             lineTo(pts[0], bottom)
             close()
         }
+        if (heartZones && range != null) {
+            // Coloured by value: red from 170 bpm.
+            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                shader = zoneShader(range, top, bottom, alpha = 80)
+            }
+            canvas.drawPath(area, fill)
+            canvas.drawPath(line, zonePaint(range, top, bottom, 6f, color))
+            return bitmap
+        }
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             shader = LinearGradient(
@@ -133,6 +146,17 @@ object StravaStickerRenderer {
         return bitmap
     }
 
+    /** Vertical gradient in heart-rate zone colours for a plot showing [range] bpm. */
+    private fun zoneShader(range: ClosedFloatingPointRange<Double>, top: Float, bottom: Float, alpha: Int = 255): Shader {
+        val (colors, positions) = HeartZones.gradient(range.start, range.endInclusive)
+        val c = if (alpha >= 255) colors else IntArray(colors.size) { withAlpha(colors[it], alpha) }
+        return LinearGradient(0f, top, 0f, bottom, c, positions, Shader.TileMode.CLAMP)
+    }
+
+    /** Line paint coloured by heart rate (see [HeartZones]). */
+    private fun zonePaint(range: ClosedFloatingPointRange<Double>, top: Float, bottom: Float, width: Float, color: StickerColor) =
+        strokePaint(color, width).apply { shader = zoneShader(range, top, bottom) }
+
     // ------------------------------------------------------------ resizable graphs
     // Text is drawn at a fixed pixel size, so a graph rendered at a bigger size has a bigger
     // plot area but the same text size. The minimum sizes keep the text inside the sticker.
@@ -144,6 +168,7 @@ object StravaStickerRenderer {
         caption: String?,
         color: StickerColor,
         yRange: ClosedFloatingPointRange<Double>? = null,
+        heartZones: Boolean = false,
     ): GraphContent {
         val pad = 20f
         var minW = 240f
@@ -155,7 +180,7 @@ object StravaStickerRenderer {
             minH += fm.descent - fm.ascent + 18f
         }
         return GraphContent(
-            render = { w, h -> graph(series, caption, color, w, h, yRange) },
+            render = { w, h -> graph(series, caption, color, w, h, yRange, heartZones) },
             minWidthPx = ceil(minW).toInt(),
             minHeightPx = ceil(minH).toInt(),
         )
@@ -244,9 +269,10 @@ object StravaStickerRenderer {
             elevation.xs, elevation.ys, pad, top, width - 2 * pad, bottom - top,
             xRange = range, yRange = elevationRange,
         )
+        val hrRange = HeartZones.range(heartrate.ys)
         val linePts = GraphMath.toPoints(
             heartrate.xs, heartrate.ys, pad, top, width - 2 * pad, bottom - top,
-            padFraction = 0.12, xRange = range,
+            xRange = range, yRange = hrRange,
         )
         if (areaPts.size >= 4) {
             val outline = polyline(areaPts)
@@ -266,8 +292,163 @@ object StravaStickerRenderer {
             canvas.drawPath(area, fill)
             canvas.drawPath(outline, strokePaint(color, 3f).apply { alpha = 150 })
         }
-        if (linePts.size >= 4) canvas.drawPath(polyline(linePts), strokePaint(color, 6f))
+        if (linePts.size >= 4) canvas.drawPath(polyline(linePts), zonePaint(hrRange, top, bottom, 6f, color))
         return bitmap
+    }
+
+    // ------------------------------------------------------------ pace + heart rate
+
+    /** Pace area colour: violet, apart from every heart-rate colour. */
+    private const val PACE_ARGB = 0xFFB388FF.toInt()
+    private const val LEGEND_SIZE = 40f
+    private const val LEGEND_MIN_SIZE = 26f
+    private const val LEGEND_LINE_GAP = 8f
+
+    fun paceHeartContent(
+        pace: Series,
+        paceRange: ClosedFloatingPointRange<Double>,
+        heartrate: Series,
+        paceCaption: String?,
+        heartrateCaption: String?,
+        color: StickerColor,
+    ): GraphContent {
+        val pad = 20f
+        var minH = pad * 2 + MIN_PLOT
+        val lines = listOfNotNull(paceCaption, heartrateCaption).size
+        if (lines > 0) {
+            // Room for the legend on two lines (used when one line doesn't fit).
+            val fm = textPaint(color, LEGEND_SIZE, CAPTION_FACE, alpha = 255).fontMetrics
+            minH += lines * (fm.descent - fm.ascent) + (lines - 1) * LEGEND_LINE_GAP + 18f
+        }
+        return GraphContent(
+            render = { w, h -> paceHeartGraph(pace, paceRange, heartrate, paceCaption, heartrateCaption, color, w, h) },
+            minWidthPx = 480,
+            minHeightPx = ceil(minH).toInt(),
+        )
+    }
+
+    /**
+     * Pace (violet area, faster = higher) and heart rate (line coloured by zone, red from
+     * 170 bpm) on one time axis, each on its own scale. The two captions sit above the plot,
+     * side by side when they fit, else one under the other, so they never overlap.
+     */
+    fun paceHeartGraph(
+        pace: Series,
+        paceRange: ClosedFloatingPointRange<Double>,
+        heartrate: Series,
+        paceCaption: String?,
+        heartrateCaption: String?,
+        color: StickerColor,
+        width: Int = 1200,
+        height: Int = 480,
+    ): Bitmap {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val pad = 20f
+        val hrRange = HeartZones.range(heartrate.ys)
+        var top = pad
+        if (paceCaption != null || heartrateCaption != null) {
+            top += drawPaceHeartLegend(canvas, color, pad, top, width - 2 * pad, paceCaption, heartrateCaption) + 18f
+        }
+        val bottom = height - pad
+        if (bottom - top < 8f) return bitmap
+        val xRange = GraphMath.sharedRange(pace, heartrate)
+        val areaPts = GraphMath.toPoints(
+            pace.xs, pace.ys, pad, top, width - 2 * pad, bottom - top, xRange = xRange, yRange = paceRange,
+        )
+        val linePts = GraphMath.toPoints(
+            heartrate.xs, heartrate.ys, pad, top, width - 2 * pad, bottom - top, xRange = xRange, yRange = hrRange,
+        )
+        if (areaPts.size >= 4) {
+            clampY(areaPts, top, bottom)
+            val outline = polyline(areaPts)
+            val area = Path(outline).apply {
+                lineTo(areaPts[areaPts.size - 2], bottom)
+                lineTo(areaPts[0], bottom)
+                close()
+            }
+            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                shader = LinearGradient(
+                    0f, top, 0f, bottom,
+                    withAlpha(PACE_ARGB, 150), withAlpha(PACE_ARGB, 20),
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawPath(area, fill)
+            canvas.drawPath(outline, strokePaint(color, 3f).apply { this.color = withAlpha(PACE_ARGB, 220) })
+        }
+        if (linePts.size >= 4) canvas.drawPath(polyline(linePts), zonePaint(hrRange, top, bottom, 6f, color))
+        return bitmap
+    }
+
+    /**
+     * Legend for the pace + heart-rate graph: [violet box] pace text, [zone-coloured line]
+     * heart-rate text. One line when both fit at a readable size, otherwise two lines.
+     * Returns the height used.
+     */
+    private fun drawPaceHeartLegend(
+        canvas: Canvas,
+        color: StickerColor,
+        left: Float,
+        top: Float,
+        maxWidth: Float,
+        paceText: String?,
+        heartrateText: String?,
+    ): Float {
+        val paint = textPaint(color, LEGEND_SIZE, CAPTION_FACE, alpha = 255)
+        val swatch = 0.9f
+        val gap = 0.35f
+        val between = 1.2f
+        val entries = listOfNotNull(paceText?.let { true to it }, heartrateText?.let { false to it })
+        fun entryWidth(text: String) = paint.textSize * (swatch + gap) + paint.measureText(text)
+        fun oneLineWidth() = entries.sumOf { entryWidth(it.second).toDouble() }.toFloat() +
+            paint.textSize * between * (entries.size - 1)
+        val oneLine = entries.size < 2 || oneLineWidth() <= maxWidth
+        if (oneLine) {
+            while (paint.textSize > LEGEND_MIN_SIZE && oneLineWidth() > maxWidth) paint.textSize -= 2f
+        } else {
+            while (paint.textSize > LEGEND_MIN_SIZE && entries.maxOf { entryWidth(it.second) } > maxWidth) paint.textSize -= 2f
+        }
+        val size = paint.textSize
+        val fm = paint.fontMetrics
+        val lineHeight = fm.descent - fm.ascent
+        var x = left
+        var y = top
+        entries.forEachIndexed { i, (isPace, text) ->
+            if (i > 0) {
+                if (oneLine) {
+                    x += size * between
+                } else {
+                    x = left
+                    y += lineHeight + LEGEND_LINE_GAP
+                }
+            }
+            val midY = y + lineHeight / 2f
+            val s = size * swatch
+            if (isPace) {
+                val box = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.FILL
+                    this.color = withAlpha(PACE_ARGB, 200)
+                    applyShadow(this, color)
+                }
+                canvas.drawRoundRect(x, midY - s / 2f, x + s, midY + s / 2f, s * 0.2f, s * 0.2f, box)
+            } else {
+                // Short line running through the zone colours, low to high.
+                val line = strokePaint(color, 8f).apply {
+                    shader = LinearGradient(
+                        x, 0f, x + s, 0f,
+                        intArrayOf(HeartZones.colorAt(130.0), HeartZones.colorAt(160.0), HeartZones.colorAt(HeartZones.RED_FROM)),
+                        null, Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawLine(x, midY, x + s, midY, line)
+            }
+            x += size * (swatch + gap)
+            canvas.drawText(text, x, y - fm.ascent, paint)
+            x += paint.measureText(text)
+        }
+        return if (oneLine) lineHeight else y - top + lineHeight
     }
 
     /**
