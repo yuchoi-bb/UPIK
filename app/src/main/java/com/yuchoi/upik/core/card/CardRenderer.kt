@@ -1,0 +1,392 @@
+package com.yuchoi.upik.core.card
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import com.yuchoi.upik.core.strava.ActivityStreams
+import com.yuchoi.upik.core.strava.GraphMath
+import com.yuchoi.upik.core.strava.SportKind
+import com.yuchoi.upik.core.strava.StickerColor
+import com.yuchoi.upik.core.strava.StravaActivity
+import com.yuchoi.upik.core.strava.StravaFormat
+import com.yuchoi.upik.core.strava.render.StravaStickerBuilder
+import com.yuchoi.upik.core.strava.render.StravaStickerRenderer
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** Output size: Instagram feed (4:5) or story (9:16). */
+enum class CardFormat(val label: String, val width: Int, val height: Int) {
+    FEED("피드 4:5", 1080, 1350),
+    STORY("스토리 9:16", 1080, 1920),
+}
+
+enum class CardTheme(val label: String, val background: Int, val text: Int, val sub: Int, val line: Int) {
+    DARK("다크", 0xFF0F0F11.toInt(), 0xFFFFFFFF.toInt(), 0xFFA1A1AA.toInt(), 0x1FFFFFFF),
+    LIGHT("라이트", 0xFFF7F7F8.toInt(), 0xFF111111.toInt(), 0xFF5B5B63.toInt(), 0x14000000),
+}
+
+enum class CardPageKind { PHOTO, GRAPH, LAPS }
+
+class CardPage(val kind: CardPageKind, val title: String, val bitmap: Bitmap)
+
+/** Everything one set of cards is made from. */
+class CardInput(
+    val activity: StravaActivity,
+    val streams: ActivityStreams?,
+    val laps: List<Lap>,
+    val lapTypes: List<LapType>,
+    val photos: List<Bitmap>,
+    val format: CardFormat,
+    val theme: CardTheme,
+    /** UPIK logos (black text / white text), drawn small as a watermark. */
+    val logoBlack: Bitmap?,
+    val logoWhite: Bitmap?,
+    val showGraph: Boolean = true,
+    val showLaps: Boolean = true,
+)
+
+/**
+ * Draws the share cards for one activity: a page per photo (with a short summary), a pace +
+ * heart-rate page and interval table pages. All pages share the format and theme.
+ */
+object CardRenderer {
+
+    private val BOLD: Typeface = Typeface.create("sans-serif", Typeface.BOLD)
+    private val MEDIUM: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val VALUE: Typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+
+    const val ACCENT = 0xFFE5202A.toInt()
+    private const val MARGIN = 64f
+
+    fun typeColor(type: LapType): Int = when (type) {
+        LapType.WARMUP -> 0xFF4C6EF5.toInt()
+        LapType.FAST -> ACCENT
+        LapType.RECOVERY -> 0xFF2F9E44.toInt()
+        LapType.COOLDOWN -> 0xFF868E96.toInt()
+        LapType.RUN -> 0xFF495057.toInt()
+    }
+
+    fun render(input: CardInput): List<CardPage> = buildList {
+        input.photos.forEachIndexed { i, photo -> add(CardPage(CardPageKind.PHOTO, "사진 ${i + 1}", photoPage(input, photo))) }
+        if (input.showGraph) graphPage(input)?.let { add(CardPage(CardPageKind.GRAPH, "페이스 · 심박", it)) }
+        if (input.showLaps && input.laps.isNotEmpty()) {
+            val pages = lapPages(input)
+            pages.forEachIndexed { i, b ->
+                add(CardPage(CardPageKind.LAPS, if (pages.size > 1) "랩 ${i + 1}/${pages.size}" else "랩", b))
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ photo
+
+    private fun photoPage(input: CardInput, photo: Bitmap): Bitmap {
+        val w = input.format.width
+        val h = input.format.height
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.drawColor(0xFF000000.toInt())
+        // Fill the page, cropping the photo's overflow equally on both sides.
+        val scale = max(w / photo.width.toFloat(), h / photo.height.toFloat())
+        val m = Matrix().apply {
+            postScale(scale, scale)
+            postTranslate((w - photo.width * scale) / 2f, (h - photo.height * scale) / 2f)
+        }
+        c.drawBitmap(photo, m, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+
+        val story = input.format == CardFormat.STORY
+        // Stories keep clear of Instagram's own header and reply bar.
+        val top = MARGIN + if (story) 120f else 0f
+        val bottom = h - MARGIN - if (story) 200f else 0f
+        val shade = Paint().apply {
+            shader = LinearGradient(0f, h * 0.5f, 0f, h.toFloat(), 0x00000000, 0xD9000000.toInt(), Shader.TileMode.CLAMP)
+        }
+        c.drawRect(0f, h * 0.5f, w.toFloat(), h.toFloat(), shade)
+        input.logoWhite?.let { drawLogo(c, it, MARGIN, top, 200f, shadow = true) }
+
+        val a = input.activity
+        val white = 0xFFFFFFFF.toInt()
+        val value = text(white, 80f, VALUE).apply { setShadowLayer(10f, 0f, 2f, 0x66000000) }
+        val label = text(0xFFD4D4D8.toInt(), 30f, MEDIUM)
+        val stats = summaryStats(a).take(3)
+        val colW = (w - 2 * MARGIN) / stats.size
+        val vf = value.fontMetrics
+        val lf = label.fontMetrics
+        val labelBase = bottom - lf.descent
+        val valueBase = labelBase - (lf.descent - lf.ascent) - 6f - vf.descent
+        stats.forEachIndexed { i, (l, v) ->
+            val x = MARGIN + colW * i
+            fitText(value, v, colW - 16f, 80f)
+            c.drawText(v, x, valueBase, value)
+            c.drawText(l, x, labelBase, label)
+        }
+        var y = valueBase + vf.ascent - 24f
+        val sub = text(0xFFE4E4E7.toInt(), 32f, MEDIUM)
+        subtitle(a)?.let {
+            c.drawText(ellipsize(it, sub, w - 2 * MARGIN), MARGIN, y - sub.fontMetrics.descent, sub)
+            y -= (sub.fontMetrics.descent - sub.fontMetrics.ascent) + 6f
+        }
+        val name = text(white, 50f, BOLD).apply { setShadowLayer(10f, 0f, 2f, 0x66000000) }
+        if (a.name.isNotBlank()) c.drawText(ellipsize(a.name, name, w - 2 * MARGIN), MARGIN, y - name.fontMetrics.descent, name)
+        return out
+    }
+
+    // ------------------------------------------------------------------ pace + heart rate
+
+    private fun graphPage(input: CardInput): Bitmap? {
+        val streams = input.streams ?: return null
+        val a = input.activity
+        val pace = StravaStickerBuilder.paceView(a, streams)
+        val hr = GraphMath.heartrateSeries(streams)
+        if (pace == null && hr == null) return null
+        val w = input.format.width
+        val h = input.format.height
+        val t = input.theme
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.drawColor(t.background)
+        val story = input.format == CardFormat.STORY
+        var y = header(c, input, MARGIN + if (story) 120f else 0f, a.name.ifBlank { StravaFormat.sportLabel(a.sportType) }, subtitle(a))
+
+        // Stats: two rows of three.
+        val stats = summaryStats(a) + listOfNotNull(
+            a.averageHeartrate?.let { "평균 심박" to "${it.roundToInt()} bpm" },
+            a.maxHeartrate?.let { "최고 심박" to "${it.roundToInt()} bpm" },
+            if (a.elevationGainMeters >= 1) "상승 고도" to "${a.elevationGainMeters.roundToInt()} m" else null,
+        )
+        val value = text(t.text, 60f, VALUE)
+        val label = text(t.sub, 28f, MEDIUM)
+        val colW = (w - 2 * MARGIN) / 3f
+        val vf = value.fontMetrics
+        val lf = label.fontMetrics
+        y += 24f
+        stats.take(6).chunked(3).forEach { row ->
+            row.forEachIndexed { i, (l, v) ->
+                val x = MARGIN + colW * i
+                c.drawText(l, x, y - lf.ascent, label)
+                fitText(value, v, colW - 16f, 60f)
+                c.drawText(v, x, y + (lf.descent - lf.ascent) + 4f - vf.ascent, value)
+            }
+            y += (lf.descent - lf.ascent) + 4f + (vf.descent - vf.ascent) + 28f
+        }
+
+        val graphTop = y + 24f
+        val graphBottom = h - MARGIN - if (story) 200f else 0f
+        val gw = (w - 2 * MARGIN).roundToInt()
+        val gh = (graphBottom - graphTop).roundToInt()
+        if (gh < 200) return out
+        // Fast laps as soft bands behind the graph (time axis of the streams).
+        val time = streams.time
+        if (time != null && time.size > 1 && input.laps.isNotEmpty()) {
+            val t0 = time.first().toDouble()
+            val t1 = time.last().toDouble()
+            val band = Paint().apply { color = (ACCENT and 0x00FFFFFF) or (0x26 shl 24) }
+            val plotLeft = MARGIN + 20f
+            val plotWidth = gw - 40f
+            input.laps.forEachIndexed { i, lap ->
+                if (input.lapTypes.getOrNull(i) != LapType.FAST || t1 <= t0) return@forEachIndexed
+                val s = time.getOrNull(lap.startIndex.coerceIn(0, time.size - 1))?.toDouble() ?: return@forEachIndexed
+                val e = time.getOrNull(lap.endIndex.coerceIn(0, time.size - 1))?.toDouble() ?: return@forEachIndexed
+                val x0 = plotLeft + ((s - t0) / (t1 - t0) * plotWidth).toFloat()
+                val x1 = plotLeft + ((e - t0) / (t1 - t0) * plotWidth).toFloat()
+                c.drawRect(x0, graphTop, max(x1, x0 + 2f), graphBottom, band)
+            }
+        }
+        val color = if (t == CardTheme.DARK) StickerColor.WHITE else StickerColor.BLACK
+        val hrCaption = StravaStickerBuilder.heartrateCaption(a, hr)
+        val graph = when {
+            pace != null && hr != null ->
+                StravaStickerRenderer.paceHeartGraph(pace.series, pace.range, hr, pace.caption, hrCaption, color, gw, gh)
+            pace != null -> StravaStickerRenderer.graph(pace.series, pace.caption, color, gw, gh, pace.range)
+            else -> StravaStickerRenderer.graph(hr!!, hrCaption, color, gw, gh, heartZones = true)
+        }
+        c.drawBitmap(graph, MARGIN, graphTop, null)
+        return out
+    }
+
+    // ------------------------------------------------------------------ laps
+
+    private fun lapPages(input: CardInput): List<Bitmap> {
+        val w = input.format.width
+        val h = input.format.height
+        val t = input.theme
+        val a = input.activity
+        val laps = input.laps
+        val types = input.lapTypes
+        val split = LapClassifier.isAutoSplit(laps)
+        val story = input.format == CardFormat.STORY
+        val sport = StravaFormat.kindOf(a.sportType)
+        val rowH = if (story) 76f else 66f
+        val top = MARGIN + if (story) 120f else 0f
+        val bottom = h - MARGIN - if (story) 200f else 0f
+        val summary = summaryLine(laps, types, split, sport)
+        val summaryH = if (summary != null) 110f else 30f
+
+        // Measure the header on a scratch canvas to know where the table starts.
+        val scratch = Canvas(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888))
+        val tableTop = header(scratch, input, top, title(split), subtitle(a), draw = false) + 36f
+        val perPage = TablePages.rowsFitting(bottom - summaryH - tableTop - rowH, rowH)
+        val ranges = TablePages.split(laps.size, perPage)
+        val fastest = LapClassifier.fastestIndex(laps, types)
+
+        // Columns: share of the inner width.
+        val cols = if (split) {
+            listOf("#" to 0.10f, "거리" to 0.20f, "시간" to 0.22f, paceHeader(sport) to 0.26f, "심박" to 0.22f)
+        } else {
+            listOf("#" to 0.07f, "유형" to 0.19f, "거리" to 0.17f, "시간" to 0.17f, paceHeader(sport) to 0.22f, "심박" to 0.18f)
+        }
+        val inner = w - 2 * MARGIN
+        val xs = cols.runningFold(MARGIN) { x, col -> x + col.second * inner }
+
+        return ranges.mapIndexed { pageIndex, range ->
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(out)
+            c.drawColor(t.background)
+            val pageSub = listOfNotNull(subtitle(a), if (ranges.size > 1) "${pageIndex + 1}/${ranges.size}" else null).joinToString(" · ")
+            var y = header(c, input, top, title(split), pageSub) + 36f
+            val head = text(t.sub, 28f, MEDIUM)
+            cols.forEachIndexed { i, (name, _) -> c.drawText(name, xs[i], y + rowH / 2f + textMid(head), head) }
+            y += rowH
+            c.drawRect(MARGIN, y - 2f, w - MARGIN, y, Paint().apply { color = t.line or (0x40 shl 24) })
+            val cell = text(t.text, 36f, VALUE)
+            val pill = text(0xFFFFFFFF.toInt(), 28f, BOLD).apply { textAlign = Paint.Align.CENTER }
+            for (i in range) {
+                val lap = laps[i]
+                val type = types.getOrNull(i) ?: LapType.RUN
+                if ((i - range.first) % 2 == 1) c.drawRect(MARGIN - 12f, y, w - MARGIN + 12f, y + rowH, Paint().apply { color = t.line })
+                val best = i == fastest
+                cell.color = if (best) ACCENT else t.text
+                val mid = y + rowH / 2f + textMid(cell)
+                val values = buildList {
+                    add("${i + 1}")
+                    if (!split) add("")
+                    add(lapDistance(lap.distanceMeters))
+                    add(StravaFormat.duration(lap.shownSec))
+                    add(lapPace(lap, sport))
+                    add(lap.averageHeartrate?.roundToInt()?.toString() ?: "-")
+                }
+                values.forEachIndexed { col, v ->
+                    if (v.isNotEmpty()) c.drawText(v, xs[col], mid, cell)
+                }
+                if (!split) {
+                    val px0 = xs[1]
+                    val px1 = xs[2] - 18f
+                    val ph = rowH * 0.62f
+                    val r = RectF(px0, y + (rowH - ph) / 2f, px1, y + (rowH + ph) / 2f)
+                    c.drawRoundRect(r, ph / 2f, ph / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = typeColor(type) })
+                    c.drawText(type.label, r.centerX(), r.centerY() + textMid(pill), pill)
+                }
+                y += rowH
+            }
+            if (pageIndex == ranges.lastIndex && summary != null) {
+                val s = text(t.text, 34f, BOLD)
+                c.drawRect(MARGIN, y + 16f, w - MARGIN, y + 18f, Paint().apply { color = t.line or (0x40 shl 24) })
+                c.drawText(ellipsize(summary, s, inner), MARGIN, y + 40f - s.fontMetrics.ascent, s)
+            }
+            out
+        }
+    }
+
+    private fun title(split: Boolean) = if (split) "구간 기록" else "인터벌"
+
+    private fun paceHeader(sport: SportKind) = when (sport) {
+        SportKind.RIDE -> "속도"
+        SportKind.SWIM -> "페이스/100m"
+        else -> "페이스"
+    }
+
+    private fun lapPace(lap: Lap, sport: SportKind): String = when (sport) {
+        SportKind.RIDE -> String.format(Locale.US, "%.1f", lap.averageSpeed * 3.6)
+        SportKind.SWIM -> lap.pacePer(100.0)?.let { StravaFormat.paceValue(it) } ?: "-"
+        else -> lap.pacePer()?.let { StravaFormat.paceValue(it) } ?: "-"
+    }
+
+    private fun lapDistance(m: Double): String =
+        if (m < 1000.0) "${m.roundToInt()} m" else String.format(Locale.US, "%.2f km", m / 1000.0)
+
+    private fun summaryLine(laps: List<Lap>, types: List<LapType>, split: Boolean, sport: SportKind): String? {
+        if (split || sport == SportKind.RIDE) return null
+        val fast = types.count { it == LapType.FAST }
+        if (fast == 0) return null
+        val pace = LapClassifier.averagePace(laps, types, LapType.FAST) ?: return null
+        val dist = laps.filterIndexed { i, _ -> types.getOrNull(i) == LapType.FAST }.sumOf { it.distanceMeters }
+        return "질주 ${fast}회 · ${lapDistance(dist)} · 평균 ${StravaFormat.paceValue(pace)} /km"
+    }
+
+    // ------------------------------------------------------------------ shared
+
+    /** Logo + title + subtitle; returns the y below them. */
+    private fun header(c: Canvas, input: CardInput, top: Float, title: String, sub: String?, draw: Boolean = true): Float {
+        val t = input.theme
+        val w = input.format.width
+        val logo = if (t == CardTheme.DARK) input.logoWhite else input.logoBlack
+        var y = top
+        if (logo != null) {
+            val lh = 180f * logo.height / logo.width
+            if (draw) drawLogo(c, logo, MARGIN, y, 180f, shadow = false)
+            y += lh + 36f
+        }
+        val tp = text(t.text, 54f, BOLD)
+        if (draw) c.drawText(ellipsize(title, tp, w - 2 * MARGIN), MARGIN, y - tp.fontMetrics.ascent, tp)
+        y += tp.fontMetrics.descent - tp.fontMetrics.ascent
+        if (sub != null) {
+            val sp = text(t.sub, 32f, MEDIUM)
+            y += 6f
+            if (draw) c.drawText(ellipsize(sub, sp, w - 2 * MARGIN), MARGIN, y - sp.fontMetrics.ascent, sp)
+            y += sp.fontMetrics.descent - sp.fontMetrics.ascent
+        }
+        return y
+    }
+
+    private fun drawLogo(c: Canvas, logo: Bitmap, x: Float, y: Float, width: Float, shadow: Boolean) {
+        val h = width * logo.height / logo.width
+        val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+        if (shadow) p.setShadowLayer(8f, 0f, 2f, 0x59000000)
+        c.drawBitmap(logo, null, RectF(x, y, x + width, y + h), p)
+    }
+
+    /** Distance, time and pace (speed for rides). */
+    private fun summaryStats(a: StravaActivity): List<Pair<String, String>> {
+        val sport = StravaFormat.kindOf(a.sportType)
+        return buildList {
+            if (a.distanceMeters > 0) add("거리" to StravaFormat.distance(a.distanceMeters))
+            add("시간" to StravaFormat.duration(a.movingTimeSec))
+            when (sport) {
+                SportKind.RIDE -> StravaFormat.speed(a.distanceMeters, a.movingTimeSec)?.let { add("평균 속도" to it) }
+                SportKind.SWIM -> StravaFormat.pace(a.distanceMeters, a.movingTimeSec, 100)?.let { add("평균 페이스" to it) }
+                else -> StravaFormat.pace(a.distanceMeters, a.movingTimeSec)?.let { add("평균 페이스" to it) }
+            }
+        }
+    }
+
+    private fun subtitle(a: StravaActivity): String? =
+        listOfNotNull(a.startLocal?.let { StravaFormat.dateTime(it) }, StravaFormat.sportLabel(a.sportType))
+            .joinToString(" · ").ifBlank { null }
+
+    private fun text(color: Int, size: Float, face: Typeface) =
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            this.color = color
+            textSize = size
+            typeface = face
+        }
+
+    /** Offset from a row's centre line to the baseline that centres the text vertically. */
+    private fun textMid(p: Paint): Float = -(p.fontMetrics.ascent + p.fontMetrics.descent) / 2f
+
+    private fun fitText(p: Paint, text: String, maxWidth: Float, size: Float) {
+        p.textSize = size
+        while (p.textSize > 20f && p.measureText(text) > maxWidth) p.textSize -= 2f
+    }
+
+    private fun ellipsize(text: String, paint: Paint, maxWidth: Float): String {
+        if (paint.measureText(text) <= maxWidth) return text
+        var end = text.length
+        while (end > 1 && paint.measureText(text, 0, end) + paint.measureText("…") > maxWidth) end--
+        return text.substring(0, end).trimEnd() + "…"
+    }
+}

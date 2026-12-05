@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Healing
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.PhotoFilter
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -50,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -79,12 +81,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yuchoi.upik.BuildConfig
 import com.yuchoi.upik.editor.EditorTool
+import com.yuchoi.upik.card.CardViewModel
 import com.yuchoi.upik.editor.EditorViewModel
+import com.yuchoi.upik.editor.StravaStage
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EditorScreen(vm: EditorViewModel) {
+fun EditorScreen(vm: EditorViewModel, cardVm: CardViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val cards by cardVm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHost = remember { SnackbarHostState() }
 
@@ -139,6 +144,14 @@ fun EditorScreen(vm: EditorViewModel) {
 
     LaunchedEffect(state.message) {
         val message = state.message ?: return@LaunchedEffect
+        // A photo refined for the share cards: hand the saved result back and return there.
+        val saved = message.savedUri
+        if (saved != null && cards.refineIndex != null) {
+            vm.consumeMessage(message.id)
+            cardVm.replaceRefined(saved)
+            vm.closeImage()
+            return@LaunchedEffect
+        }
         val result = snackbarHost.showSnackbar(
             message = message.text,
             actionLabel = if (message.savedUri != null) "공유" else null,
@@ -164,7 +177,9 @@ fun EditorScreen(vm: EditorViewModel) {
     val configuration = LocalConfiguration.current
     val sideLayout = configuration.screenWidthDp > configuration.screenHeightDp && configuration.screenWidthDp >= 600
 
-    Scaffold(
+    if (!state.hasImage && cards.open) {
+        CardScreen(cardVm = cardVm, editorVm = vm)
+    } else Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
@@ -219,6 +234,10 @@ fun EditorScreen(vm: EditorViewModel) {
             if (!state.hasImage) {
                 EmptyState(
                     loading = state.isLoading,
+                    onCards = {
+                        cardVm.open()
+                        vm.openStrava()
+                    },
                     onPick = launchImagePicker,
                     onPickAlternative = launchPhotoPicker,
                     onLicenses = { showLicenses = true },
@@ -311,7 +330,8 @@ fun EditorScreen(vm: EditorViewModel) {
         )
     }
 
-    if (state.strava.visible) {
+    // In the share cards the activity list is part of the screen; the dialog only logs in.
+    if (state.strava.visible && !(cards.open && !state.hasImage && state.strava.stage == StravaStage.LIST)) {
         StravaDialog(
             state = state.strava,
             onDismiss = vm::closeStrava,
@@ -443,6 +463,7 @@ private fun HoldToCompareButton(onHoldChange: (Boolean) -> Unit) {
 @Composable
 private fun EmptyState(
     loading: Boolean,
+    onCards: () -> Unit,
     onPick: () -> Unit,
     onPickAlternative: () -> Unit,
     onLicenses: () -> Unit,
@@ -464,7 +485,7 @@ private fun EmptyState(
         Text("UPIK", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(8.dp))
         Text(
-            "필터 · 보정 · 스티커 · 크기 조절",
+            "훈련 기록을 사진 · 페이스·심박 · 인터벌 카드로",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -473,10 +494,16 @@ private fun EmptyState(
         if (loading) {
             CircularProgressIndicator()
         } else {
-            Button(onClick = onPick) {
+            Button(onClick = onCards) {
+                Icon(Icons.Filled.DirectionsRun, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("기록 카드 만들기")
+            }
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(onClick = onPick) {
                 Icon(Icons.Filled.PhotoLibrary, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("갤러리에서 선택")
+                Text("사진 편집")
             }
             TextButton(onClick = onPickAlternative) { Text("포토 피커에서 선택") }
         }

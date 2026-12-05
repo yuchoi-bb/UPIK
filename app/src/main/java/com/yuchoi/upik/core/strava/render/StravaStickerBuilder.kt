@@ -23,7 +23,7 @@ class StravaStickerResult(
 )
 
 /** A pace (or speed) graph ready to draw: series on its scale, scale labels, caption. */
-private class PaceView(
+class PaceView(
     val series: Series,
     val range: ClosedFloatingPointRange<Double>,
     val name: String,
@@ -33,6 +33,58 @@ private class PaceView(
 )
 
 object StravaStickerBuilder {
+
+    /** Pace over time (speed for rides) on its scale, or null without speed data. */
+    fun paceView(activity: StravaActivity, streams: ActivityStreams?): PaceView? {
+        val s = streams ?: return null
+        val v = GraphMath.speedSeries(s) ?: return null
+        val raw = GraphMath.rawSpeed(s) ?: return null
+        return paceViewOf(activity, v, raw)
+    }
+
+    private fun paceViewOf(activity: StravaActivity, v: Series, raw: DoubleArray): PaceView? {
+        val sport = StravaFormat.kindOf(activity.sportType)
+        if (sport == SportKind.RIDE) {
+            val top = raw.max() * 3.6
+            if (top <= 0.0) return null
+            fun kmh(x: Double) = String.format(Locale.US, "%.1f", x)
+            val avg = if (activity.movingTimeSec > 0) activity.distanceMeters / activity.movingTimeSec * 3.6 else null
+            return PaceView(
+                series = Series(v.xs, DoubleArray(v.ys.size) { v.ys[it] * 3.6 }),
+                range = 0.0..top,
+                name = "속도",
+                topLabel = "${kmh(top)} km/h",
+                bottomLabel = "0 km/h",
+                caption = "속도 " + listOfNotNull(avg?.let { "평균 ${kmh(it)}" }, "최고 ${kmh(top)} km/h").joinToString(" · "),
+            )
+        }
+        val unit = if (sport == SportKind.SWIM) 100.0 else 1000.0
+        val suffix = if (sport == SportKind.SWIM) "/100m" else "/km"
+        val average = if (activity.distanceMeters > 0 && activity.movingTimeSec > 0) {
+            activity.movingTimeSec / (activity.distanceMeters / unit)
+        } else {
+            null
+        }
+        val scale = GraphMath.paceScale(raw, unit, average) ?: return null
+        return PaceView(
+            // Negative pace: faster (smaller) is higher.
+            series = Series(v.xs, DoubleArray(v.ys.size) { -GraphMath.paceOnScale(v.ys[it], unit, scale) }),
+            range = -scale.slowest..-scale.fastest,
+            name = "페이스",
+            topLabel = "${StravaFormat.cardPace(scale.fastest)} $suffix",
+            bottomLabel = "${StravaFormat.cardPace(scale.slowest)} $suffix",
+            caption = "페이스 " + listOfNotNull(
+                average?.let { "평균 ${StravaFormat.paceValue(it)}" },
+                "최고 ${StravaFormat.paceValue(scale.fastest)} $suffix",
+            ).joinToString(" · "),
+        )
+    }
+
+    /** "심박 평균 164 · 최고 179" from the activity, falling back to the stream. */
+    fun heartrateCaption(activity: StravaActivity, hr: Series?): String? {
+        if (hr == null) return null
+        return StravaFormat.heartrateCaption(activity.averageHeartrate ?: hr.ys.average(), activity.maxHeartrate ?: hr.ys.max())
+    }
 
     /** Default bitmap sizes (same as before graphs became resizable). */
     private val LINE_SIZE = 1200 to 440
@@ -53,7 +105,6 @@ object StravaStickerBuilder {
         val heartrate by lazy { streams?.let { GraphMath.heartrateSeries(it) } }
         val speed by lazy { streams?.let { GraphMath.speedSeries(it) } }
         val rawSpeed by lazy { streams?.let { GraphMath.rawSpeed(it) } }
-        val sport = StravaFormat.kindOf(activity.sportType)
 
         /**
          * Pace over time (faster = higher; stops sit on the floor like in Strava's chart),
@@ -62,40 +113,7 @@ object StravaStickerBuilder {
         fun paceView(): PaceView? {
             val v = speed ?: return null
             val raw = rawSpeed ?: return null
-            if (sport == SportKind.RIDE) {
-                val top = raw.max() * 3.6
-                if (top <= 0.0) return null
-                fun kmh(x: Double) = String.format(Locale.US, "%.1f", x)
-                val avg = if (activity.movingTimeSec > 0) activity.distanceMeters / activity.movingTimeSec * 3.6 else null
-                return PaceView(
-                    series = Series(v.xs, DoubleArray(v.ys.size) { v.ys[it] * 3.6 }),
-                    range = 0.0..top,
-                    name = "속도",
-                    topLabel = "${kmh(top)} km/h",
-                    bottomLabel = "0 km/h",
-                    caption = "속도 " + listOfNotNull(avg?.let { "평균 ${kmh(it)}" }, "최고 ${kmh(top)} km/h").joinToString(" · "),
-                )
-            }
-            val unit = if (sport == SportKind.SWIM) 100.0 else 1000.0
-            val suffix = if (sport == SportKind.SWIM) "/100m" else "/km"
-            val average = if (activity.distanceMeters > 0 && activity.movingTimeSec > 0) {
-                activity.movingTimeSec / (activity.distanceMeters / unit)
-            } else {
-                null
-            }
-            val scale = GraphMath.paceScale(raw, unit, average) ?: return null
-            return PaceView(
-                // Negative pace: faster (smaller) is higher.
-                series = Series(v.xs, DoubleArray(v.ys.size) { -GraphMath.paceOnScale(v.ys[it], unit, scale) }),
-                range = -scale.slowest..-scale.fastest,
-                name = "페이스",
-                topLabel = "${StravaFormat.cardPace(scale.fastest)} $suffix",
-                bottomLabel = "${StravaFormat.cardPace(scale.slowest)} $suffix",
-                caption = "페이스 " + listOfNotNull(
-                    average?.let { "평균 ${StravaFormat.paceValue(it)}" },
-                    "최고 ${StravaFormat.paceValue(scale.fastest)} $suffix",
-                ).joinToString(" · "),
-            )
+            return paceViewOf(activity, v, raw)
         }
 
         fun heartrateCaption(): String? {

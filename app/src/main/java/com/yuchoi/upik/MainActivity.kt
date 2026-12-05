@@ -12,6 +12,7 @@ import androidx.activity.viewModels
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.yuchoi.upik.card.CardViewModel
 import com.yuchoi.upik.data.strava.StravaRepository
 import com.yuchoi.upik.editor.EditorViewModel
 import com.yuchoi.upik.ui.EditorScreen
@@ -20,6 +21,7 @@ import com.yuchoi.upik.ui.theme.UpikTheme
 class MainActivity : ComponentActivity() {
 
     private val viewModel: EditorViewModel by viewModels()
+    private val cardViewModel: CardViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,7 +38,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handleIncoming(intent)
         setContent {
             UpikTheme {
-                EditorScreen(viewModel)
+                EditorScreen(viewModel, cardViewModel)
             }
         }
     }

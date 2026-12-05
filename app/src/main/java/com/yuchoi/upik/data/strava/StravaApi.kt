@@ -1,5 +1,6 @@
 package com.yuchoi.upik.data.strava
 
+import com.yuchoi.upik.core.card.Lap
 import com.yuchoi.upik.core.strava.ActivityStreams
 import com.yuchoi.upik.core.strava.LatLng
 import com.yuchoi.upik.core.strava.StravaActivity
@@ -21,6 +22,7 @@ object StravaStep {
     const val REFRESH = "토큰 갱신"
     const val ACTIVITIES = "활동 목록"
     const val STREAMS = "기록 데이터"
+    const val LAPS = "랩 정보"
 }
 
 /**
@@ -76,6 +78,13 @@ object StravaApi {
             // Manual activities have no streams.
             if (e.code == HttpURLConnection.HTTP_NOT_FOUND) ActivityStreams() else throw e
         }
+    }
+
+    /** Laps of an activity (watch laps or auto-splits); empty for manual activities. */
+    fun laps(accessToken: String, activityId: Long): List<Lap> = try {
+        parseLaps(get(StravaStep.LAPS, "$API_BASE/activities/$activityId/laps", accessToken))
+    } catch (e: StravaHttpException) {
+        if (e.code == HttpURLConnection.HTTP_NOT_FOUND) emptyList() else throw e
     }
 
     private fun get(step: String, url: String, accessToken: String): String {
@@ -215,6 +224,24 @@ private fun parseActivity(o: JSONObject): StravaActivity {
 /** `start_date_local` is local time even though it ends with "Z". */
 private fun parseLocalTime(value: String): LocalDateTime? =
     if (value.length < 19) null else runCatching { LocalDateTime.parse(value.substring(0, 19)) }.getOrNull()
+
+internal fun parseLaps(json: String): List<Lap> {
+    val array = JSONArray(json)
+    return List(array.length()) { i ->
+        val o = array.getJSONObject(i)
+        Lap(
+            index = i,
+            distanceMeters = o.optDouble("distance", 0.0),
+            movingSec = o.optInt("moving_time"),
+            elapsedSec = o.optInt("elapsed_time"),
+            averageSpeed = o.optDouble("average_speed", 0.0),
+            averageHeartrate = o.optDouble("average_heartrate").takeUnless { it.isNaN() || it <= 0.0 },
+            maxHeartrate = o.optDouble("max_heartrate").takeUnless { it.isNaN() || it <= 0.0 },
+            startIndex = o.optInt("start_index"),
+            endIndex = o.optInt("end_index"),
+        )
+    }
+}
 
 internal fun parseStreams(json: String): ActivityStreams {
     val o = JSONObject(json)

@@ -2,6 +2,7 @@ package com.yuchoi.upik.data.strava
 
 import android.content.Context
 import android.net.Uri
+import com.yuchoi.upik.core.card.Lap
 import com.yuchoi.upik.core.strava.ActivityStreams
 import com.yuchoi.upik.core.strava.StravaActivity
 import com.yuchoi.upik.core.strava.TokenSet
@@ -79,6 +80,8 @@ class StravaRepository(context: Context) {
     fun recentActivities(page: Int = 1): List<StravaActivity> = withToken { StravaApi.activities(it, PAGE_SIZE, page) }
 
     fun streams(activityId: Long): ActivityStreams = withToken { StravaApi.streams(it, activityId) }
+
+    fun laps(activityId: Long): List<Lap> = withToken { StravaApi.laps(it, activityId) }
 
     fun disconnect() {
         store.remove(KEY_ACCESS_TOKEN, KEY_REFRESH_TOKEN)
