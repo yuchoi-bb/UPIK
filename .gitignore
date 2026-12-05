@@ -24,3 +24,8 @@ Thumbs.db
 
 # Local tooling output
 /out/
+
+# AI model (generate with scripts/convert_realesrgan.py)
+*.tflite
+*.onnx
+*.pth
