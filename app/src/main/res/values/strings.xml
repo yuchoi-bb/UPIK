@@ -4,6 +4,21 @@
     <string name="basic">기본 보정</string>
     <string name="ai">AI 2배</string>
     <string name="save">저장</string>
+    <string name="extend">비율 확장</string>
+    <string name="status_extend">캔버스 확장 중…</string>
+    <!-- 형식: "가로:세로" (MainActivity가 파싱함) -->
+    <string-array name="ratios">
+        <item>1:1</item>
+        <item>4:5</item>
+        <item>3:4</item>
+        <item>9:16</item>
+        <item>16:9</item>
+    </string-array>
+    <!-- 순서는 CanvasExtender.Mode와 같아야 함 -->
+    <string-array name="extend_modes">
+        <item>색 이어 붙이기</item>
+        <item>흐린 배경</item>
+    </string-array>
     <string name="status_idle">사진을 선택하세요</string>
     <string name="status_loaded">원본 %1$d×%2$d</string>
     <string name="status_basic">기본 보정 중…</string>

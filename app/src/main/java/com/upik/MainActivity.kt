@@ -8,12 +8,14 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.widget.Button
 import android.widget.ImageView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.upik.enhance.CanvasExtender
 import com.upik.enhance.EnhancePipeline
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -48,7 +50,10 @@ class MainActivity : AppCompatActivity() {
         val basic = findViewById<Button>(R.id.btn_basic)
         val ai = findViewById<Button>(R.id.btn_ai)
         val save = findViewById<Button>(R.id.btn_save)
-        buttons = listOf(pick, basic, ai, save)
+        val extend = findViewById<Button>(R.id.btn_extend)
+        val ratioSpinner = findViewById<Spinner>(R.id.spinner_ratio)
+        val modeSpinner = findViewById<Spinner>(R.id.spinner_mode)
+        buttons = listOf(pick, basic, ai, save, extend)
 
         pick.setOnClickListener {
             picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -60,6 +65,11 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { status.text = getString(R.string.status_ai_progress, done, total) }
                 }
             }
+        }
+        extend.setOnClickListener {
+            val (rw, rh) = (ratioSpinner.selectedItem as String).split(":").map(String::toInt)
+            val mode = CanvasExtender.Mode.entries[modeSpinner.selectedItemPosition]
+            run(getString(R.string.status_extend)) { pipeline.extendCanvas(it, rw, rh, mode) }
         }
         save.setOnClickListener { result?.let(::saveToGallery) }
         updateButtons(busy = false)
@@ -81,8 +91,9 @@ class MainActivity : AppCompatActivity() {
         show(bmp, getString(R.string.status_loaded, bmp.width, bmp.height))
     }
 
+    /** 직전 결과가 있으면 그 위에 이어서 적용한다 (예: 비율 확장 → AI 2배). 새 사진을 고르면 초기화된다. */
     private fun run(label: String, op: suspend (Bitmap) -> Bitmap) {
-        val src = source ?: return
+        val src = result ?: source ?: return
         updateButtons(busy = true)
         status.text = label
         lifecycleScope.launch {
@@ -117,10 +128,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateButtons(busy: Boolean) {
-        val (pick, basic, ai, save) = buttons
+        val (pick, basic, ai, save, extend) = buttons
         pick.isEnabled = !busy
         basic.isEnabled = !busy && source != null
         ai.isEnabled = !busy && source != null
+        extend.isEnabled = !busy && source != null
         save.isEnabled = !busy && result != null
     }
 
