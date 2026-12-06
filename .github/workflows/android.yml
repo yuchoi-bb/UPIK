@@ -1,0 +1,100 @@
+name: Android CI
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write # needed to publish GitHub Releases
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Every run gets a higher versionCode, which the in-app updater compares against.
+      UPIK_VERSION_CODE: ${{ github.run_number }}
+      UPIK_VERSION_NAME: 0.1.${{ github.run_number }}
+      UPIK_KEYSTORE_PASSWORD: ${{ secrets.UPIK_SIGNING_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Decrypt signing key
+        id: signing
+        run: |
+          if [ -z "$UPIK_KEYSTORE_PASSWORD" ]; then
+            echo "::warning title=Signing::UPIK_SIGNING_PASSPHRASE secret is not set - using a temporary key and publishing a preview prerelease."
+            echo "stable=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gpg --quiet --batch --yes --pinentry-mode loopback \
+              --passphrase "$UPIK_KEYSTORE_PASSWORD" \
+              --decrypt --output "$RUNNER_TEMP/upik-release.jks" signing/upik-release.jks.gpg
+          echo "UPIK_KEYSTORE_FILE=$RUNNER_TEMP/upik-release.jks" >> "$GITHUB_ENV"
+          echo "stable=true" >> "$GITHUB_OUTPUT"
+
+      - name: Unit tests
+        run: ./gradlew --no-daemon --stacktrace testReleaseUnitTest
+
+      - name: Build APK
+        run: ./gradlew --no-daemon --stacktrace assembleRelease
+
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk "out/UPIK-${UPIK_VERSION_NAME}.apk"
+          sha256sum "out/UPIK-${UPIK_VERSION_NAME}.apk" | cut -d' ' -f1 > out/sha256.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UPIK-apk
+          path: out/*.apk
+          if-no-files-found: error
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE: ${{ steps.signing.outputs.stable }}
+        run: |
+          APK="out/UPIK-${UPIK_VERSION_NAME}.apk"
+          NOTES=$(printf '%s\n\nversionCode=%s\nsha256=%s\ncommit=%s\nbranch=%s\n' \
+            "$(git log -1 --pretty=%s)" "$UPIK_VERSION_CODE" "$(cat out/sha256.txt)" \
+            "${GITHUB_SHA::7}" "$GITHUB_REF_NAME")
+          if [ "$STABLE" = "true" ]; then
+            TAG="v${UPIK_VERSION_NAME}"
+            gh release view "$TAG" >/dev/null 2>&1 && gh release delete "$TAG" --yes --cleanup-tag
+            gh release create "$TAG" "$APK" --title "UPIK ${UPIK_VERSION_NAME}" \
+              --notes "$NOTES" --target "$GITHUB_SHA" --latest
+            # Keep the 10 newest stable releases.
+            gh release list --limit 100 --json tagName,isPrerelease,createdAt \
+              --jq '[.[] | select(.isPrerelease | not)] | sort_by(.createdAt) | reverse | .[10:] | .[].tagName' \
+              | xargs -r -n1 gh release delete --yes --cleanup-tag
+          else
+            TAG="preview-${UPIK_VERSION_CODE}"
+            gh release view "$TAG" >/dev/null 2>&1 && gh release delete "$TAG" --yes --cleanup-tag
+            gh release create "$TAG" "$APK" --title "UPIK preview ${UPIK_VERSION_NAME} (임시 서명)" \
+              --notes "$NOTES" --target "$GITHUB_SHA" --prerelease
+            # Keep only the newest preview.
+            gh release list --limit 100 --json tagName,isPrerelease,createdAt \
+              --jq '[.[] | select(.isPrerelease)] | sort_by(.createdAt) | reverse | .[1:] | .[].tagName' \
+              | xargs -r -n1 gh release delete --yes --cleanup-tag
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-reports
+          path: app/build/reports/tests/
+          if-no-files-found: ignore
