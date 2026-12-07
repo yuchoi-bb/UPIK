@@ -2,7 +2,6 @@ package com.yuchoi.upik.card
 
 import android.app.Application
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
@@ -74,12 +73,6 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
     private val photoBitmaps = HashMap<Uri, Bitmap>()
     private var loadJob: Job? = null
     private var renderJob: Job? = null
-    private val logos: Pair<Bitmap?, Bitmap?> by lazy {
-        fun load(name: String) = runCatching {
-            application.assets.open("stickers/$name").use { BitmapFactory.decodeStream(it) }
-        }.getOrNull()
-        load("upik_logo_black.png") to load("upik_logo_white.png")
-    }
 
     fun open() = _state.update { it.copy(open = true) }
 
@@ -275,7 +268,6 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                         }.getOrNull()?.also { photoBitmaps[uri] = it }
                     }
                 }
-                val (black, white) = withContext(Dispatchers.IO) { logos }
                 val pages = withContext(Dispatchers.Default) {
                     CardRenderer.render(
                         CardInput(
@@ -286,8 +278,9 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                             photos = photos,
                             format = s.format,
                             theme = s.theme,
-                            logoBlack = black,
-                            logoWhite = white,
+                            // No UPIK signature on the cards.
+                            logoBlack = null,
+                            logoWhite = null,
                             showGraph = s.showGraph,
                             showLaps = s.showLaps,
                         ),
