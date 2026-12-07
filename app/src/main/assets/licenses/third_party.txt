@@ -92,3 +92,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+==============================================================================
+Map tiles (기록 카드 · 지도)
+CARTO basemaps "Dark Matter" — https://carto.com/attributions
+Map data © OpenStreetMap contributors (ODbL) — https://www.openstreetmap.org/copyright
+Tiles are downloaded when a map card is made and cached on the device.
+==============================================================================

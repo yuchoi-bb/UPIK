@@ -389,6 +389,7 @@ private fun CardEditor(cards: CardUiState, cardVm: CardViewModel, onRefine: (Int
         }
         Section("넣을 페이지")
         ChipRow {
+            FilterChip(selected = cards.showMap, onClick = cardVm::toggleMap, label = { Text("지도") })
             FilterChip(selected = cards.showGraph, onClick = cardVm::toggleGraph, label = { Text("페이스 · 심박") })
             FilterChip(
                 selected = cards.showLaps,

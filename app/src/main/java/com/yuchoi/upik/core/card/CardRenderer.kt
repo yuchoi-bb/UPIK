@@ -31,7 +31,7 @@ enum class CardTheme(val label: String, val background: Int, val text: Int, val 
     LIGHT("라이트", 0xFFF7F7F8.toInt(), 0xFF111111.toInt(), 0xFF5B5B63.toInt(), 0x14000000),
 }
 
-enum class CardPageKind { PHOTO, GRAPH, LAPS }
+enum class CardPageKind { MAP, PHOTO, GRAPH, LAPS }
 
 class CardPage(val kind: CardPageKind, val title: String, val bitmap: Bitmap)
 
@@ -49,6 +49,11 @@ class CardInput(
     val logoWhite: Bitmap?,
     val showGraph: Boolean = true,
     val showLaps: Boolean = true,
+    val showMap: Boolean = true,
+    /** Map tiles for the map card (blocking); null = plain dark background. */
+    val tiles: ((TileKey) -> Bitmap?)? = null,
+    /** Credit line for the map tiles. */
+    val mapAttribution: String? = null,
 )
 
 /**
@@ -73,6 +78,7 @@ object CardRenderer {
     }
 
     fun render(input: CardInput): List<CardPage> = buildList {
+        if (input.showMap) mapPage(input)?.let { add(CardPage(CardPageKind.MAP, "지도", it)) }
         input.photos.forEachIndexed { i, photo -> add(CardPage(CardPageKind.PHOTO, "사진 ${i + 1}", photoPage(input, photo))) }
         if (input.showGraph) graphPage(input)?.let { add(CardPage(CardPageKind.GRAPH, "페이스 · 심박", it)) }
         if (input.showLaps && input.laps.isNotEmpty()) {
@@ -133,6 +139,243 @@ object CardRenderer {
         }
         val name = text(white, 50f, BOLD).apply { setShadowLayer(10f, 0f, 2f, 0x66000000) }
         if (a.name.isNotBlank()) c.drawText(ellipsize(a.name, name, w - 2 * MARGIN), MARGIN, y - name.fontMetrics.descent, name)
+        return out
+    }
+
+    // ------------------------------------------------------------------ map
+
+    private const val PACE_LINE = 0xFFB388FF.toInt()
+    private val MAP_DATE: java.time.format.DateTimeFormatter =
+        java.time.format.DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.US)
+
+    /**
+     * Route in orange over a dark map, sport and date on the right, elevation (area) with heart
+     * rate and pace (lines) along the bottom, and duration / distance / ascent below.
+     */
+    private fun mapPage(input: CardInput): Bitmap? {
+        val a = input.activity
+        val route = GraphMath.routePoints(input.streams, a.summaryPolyline) ?: return null
+        val pts = GraphMath.simplify(route, 4000)
+        val w = input.format.width
+        val h = input.format.height
+        val story = input.format == CardFormat.STORY
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.drawColor(0xFF1B1B1E.toInt())
+
+        val safeTop = if (story) 140f else 0f
+        val safeBottom = if (story) 200f else 0f
+        val frameTop = h * 0.06f + safeTop
+        val frameBottom = h * 0.80f - safeBottom
+        val view = MapMath.fit(pts, w * 0.1, frameTop.toDouble(), w * 0.8, (frameBottom - frameTop).toDouble())
+            ?: return null
+
+        // Map tiles, then a veil so the route and text stand out.
+        val source = input.tiles
+        if (source != null) {
+            val n = 1 shl view.tileZoom
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+            for ((tx, ty) in MapMath.tileGrid(view, w, h)) {
+                val tile = source(TileKey(view.tileZoom, Math.floorMod(tx, n), ty)) ?: continue
+                val r = MapMath.tileRect(view, tx, ty)
+                // A hair of overlap hides seams between scaled tiles.
+                c.drawBitmap(tile, null, RectF(r[0].toFloat(), r[1].toFloat(), (r[0] + r[2]).toFloat() + 0.6f, (r[1] + r[2]).toFloat() + 0.6f), paint)
+            }
+        }
+        c.drawColor(0x33000000)
+        val shade = Paint().apply {
+            shader = LinearGradient(0f, h * 0.5f, 0f, h.toFloat(), 0x00000000, 0xE6000000.toInt(), Shader.TileMode.CLAMP)
+        }
+        c.drawRect(0f, h * 0.5f, w.toFloat(), h.toFloat(), shade)
+
+        // Route: orange line with a soft glow, start (play) and finish marks.
+        val path = android.graphics.Path()
+        pts.forEachIndexed { i, p -> if (i == 0) path.moveTo(view.x(p), view.y(p)) else path.lineTo(view.x(p), view.y(p)) }
+        val orange = com.yuchoi.upik.core.strava.StravaOrange.ARGB
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        }
+        c.drawPath(path, line.apply { strokeWidth = 16f; color = (orange and 0x00FFFFFF) or (0x55 shl 24) })
+        c.drawPath(path, line.apply { strokeWidth = 7f; color = orange })
+        val start = pts.first()
+        val end = pts.last()
+        val sx = view.x(start)
+        val sy = view.y(start)
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        c.drawCircle(view.x(end), view.y(end), 16f, fill.apply { color = 0xFFFFFFFF.toInt() })
+        c.drawCircle(view.x(end), view.y(end), 10f, fill.apply { color = orange })
+        c.drawCircle(sx, sy, 34f, fill.apply { color = 0xFFFFFFFF.toInt() })
+        c.drawCircle(sx, sy, 28f, fill.apply { color = orange })
+        val play = android.graphics.Path().apply {
+            moveTo(sx - 9f, sy - 14f)
+            lineTo(sx + 15f, sy)
+            lineTo(sx - 9f, sy + 14f)
+            close()
+        }
+        c.drawPath(play, fill.apply { color = 0xFFFFFFFF.toInt() })
+
+        // Graph area along the bottom, scale on the right.
+        val axisX = w - MARGIN
+        val gLeft = 40f
+        val gRight = axisX - 24f
+        val gTop = h * 0.655f - safeBottom * 0.6f
+        val gBottom = h * 0.835f - safeBottom * 0.6f
+        val white = 0xFFFFFFFF.toInt()
+        val streams = input.streams
+        val elev = streams?.let { GraphMath.elevationSeries(it) }
+        val hr = streams?.let { GraphMath.heartrateSeries(it) }
+        val pace = StravaStickerBuilder.paceView(a, streams)
+        val all = listOfNotNull(elev, hr, pace?.series)
+        val small = text(white, 42f, MEDIUM).apply { textAlign = Paint.Align.RIGHT }
+        val bold = text(white, 42f, BOLD).apply { textAlign = Paint.Align.RIGHT }
+
+        // Sport and date, right-aligned above the graph.
+        val sport = text(white, 60f, BOLD).apply { textAlign = Paint.Align.RIGHT; setShadowLayer(8f, 0f, 2f, 0x99000000.toInt()) }
+        val date = text(white, 50f, MEDIUM).apply { textAlign = Paint.Align.RIGHT; setShadowLayer(8f, 0f, 2f, 0x99000000.toInt()) }
+        var ty = gTop - 92f
+        a.startLocal?.let {
+            c.drawText(MAP_DATE.format(it), axisX, ty, date)
+            ty -= (date.fontMetrics.descent - date.fontMetrics.ascent) + 18f
+        }
+        c.drawText(StravaFormat.sportLabel(a.sportType), axisX, ty, sport)
+
+        if (all.isNotEmpty()) {
+            val lo = all.minOf { it.xs.min() }
+            val hi = all.maxOf { it.xs.max() }
+            val xr = lo..hi
+            val gw = gRight - gLeft
+            val gh = gBottom - gTop
+            var legendRight = axisX
+            if (elev != null) {
+                val eLo = elev.ys.min()
+                val eHi = elev.ys.max()
+                val range = GraphMath.elevationRange(elev)
+                val top = "${eHi.roundToInt()} m"
+                c.drawText(top, axisX, gTop - 22f, small)
+                val labelW = small.measureText(top) + 10f
+                c.drawText("고도", axisX - labelW, gTop - 22f, bold)
+                legendRight = axisX - labelW - bold.measureText("고도") - 30f
+                c.drawText("${eLo.roundToInt()} m", axisX, gBottom + 22f - small.fontMetrics.ascent, small)
+                val scale = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99FFFFFF.toInt(); strokeWidth = 2f }
+                c.drawLine(axisX, gTop, axisX, gBottom, scale)
+                for (i in 0..3) {
+                    val y = gTop + gh * i / 3f
+                    c.drawLine(axisX - 14f, y, axisX, y, scale)
+                }
+                val ep = GraphMath.toPoints(elev.xs, elev.ys, gLeft, gTop, gw, gh, xRange = xr, yRange = range)
+                if (ep.size >= 4) {
+                    val outline = android.graphics.Path()
+                    var i = 0
+                    while (i < ep.size) {
+                        if (i == 0) outline.moveTo(ep[0], ep[1]) else outline.lineTo(ep[i], ep[i + 1])
+                        i += 2
+                    }
+                    val area = android.graphics.Path(outline).apply {
+                        lineTo(ep[ep.size - 2], gBottom)
+                        lineTo(ep[0], gBottom)
+                        close()
+                    }
+                    c.drawPath(area, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = LinearGradient(0f, gTop, 0f, gBottom, 0xE6FFFFFF.toInt(), 0x14FFFFFF, Shader.TileMode.CLAMP)
+                    })
+                    c.drawPath(outline, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = 2.5f
+                        color = 0xCCFFFFFF.toInt()
+                    })
+                }
+            }
+            fun drawLine(series: com.yuchoi.upik.core.strava.Series, yRange: ClosedFloatingPointRange<Double>, paint: Paint) {
+                val p = GraphMath.toPoints(series.xs, series.ys, gLeft, gTop, gw, gh, xRange = xr, yRange = yRange)
+                if (p.size < 4) return
+                val path2 = android.graphics.Path()
+                var i = 0
+                while (i < p.size) {
+                    val y = p[i + 1].coerceIn(gTop, gBottom)
+                    if (i == 0) path2.moveTo(p[0], y) else path2.lineTo(p[i], y)
+                    i += 2
+                }
+                c.drawPath(path2, paint)
+            }
+            val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 4f
+                strokeJoin = Paint.Join.ROUND
+                strokeCap = Paint.Cap.ROUND
+            }
+            if (pace != null) drawLine(pace.series, pace.range, Paint(stroke).apply { color = PACE_LINE })
+            if (hr != null) {
+                val hrRange = com.yuchoi.upik.core.strava.HeartZones.range(hr.ys)
+                val (colors, positions) = com.yuchoi.upik.core.strava.HeartZones.gradient(hrRange.start, hrRange.endInclusive)
+                drawLine(hr, hrRange, Paint(stroke).apply {
+                    shader = LinearGradient(0f, gTop, 0f, gBottom, colors, positions, Shader.TileMode.CLAMP)
+                })
+            }
+
+            // Legend on the left of the elevation label, shrunk to fit so nothing overlaps.
+            val entries = listOfNotNull(
+                hr?.let { Triple(StravaStickerBuilder.heartrateCaption(a, it), true, 0) },
+                pace?.let { Triple(it.caption, false, 0) },
+            ).filter { it.first != null }
+            if (entries.isNotEmpty()) {
+                val lp = text(white, 32f, MEDIUM)
+                val sw = 34f
+                fun width() = entries.sumOf { (lp.measureText(it.first!!) + sw + 12f).toDouble() }.toFloat() + 28f * (entries.size - 1)
+                while (lp.textSize > 18f && width() > legendRight - MARGIN) lp.textSize -= 1f
+                var x = MARGIN
+                val base = gTop - 22f
+                val mid = base + (lp.fontMetrics.ascent + lp.fontMetrics.descent) / 2f
+                entries.forEach { (label, isHr, _) ->
+                    val lpaint = Paint(stroke).apply {
+                        strokeWidth = 6f
+                        if (isHr) {
+                            shader = LinearGradient(
+                                x, 0f, x + sw, 0f,
+                                intArrayOf(
+                                    com.yuchoi.upik.core.strava.HeartZones.colorAt(130.0),
+                                    com.yuchoi.upik.core.strava.HeartZones.colorAt(160.0),
+                                    com.yuchoi.upik.core.strava.HeartZones.colorAt(175.0),
+                                ),
+                                null, Shader.TileMode.CLAMP,
+                            )
+                        } else {
+                            color = PACE_LINE
+                        }
+                    }
+                    c.drawLine(x, mid, x + sw, mid, lpaint)
+                    x += sw + 12f
+                    c.drawText(label!!, x, base, lp)
+                    x += lp.measureText(label) + 28f
+                }
+            }
+        }
+
+        // Duration, distance, ascent.
+        val value = text(white, 84f, VALUE)
+        val unit = text(white, 46f, MEDIUM)
+        val label = text(0xFFE4E4E7.toInt(), 42f, MEDIUM)
+        val bottom = h - MARGIN - safeBottom
+        val labelBase = bottom - label.fontMetrics.descent
+        val valueBase = labelBase - (label.fontMetrics.descent - label.fontMetrics.ascent) - 4f - value.fontMetrics.descent
+        val stats = listOf(
+            Triple(StravaFormat.cardDuration(if (a.elapsedTimeSec > 0) a.elapsedTimeSec else a.movingTimeSec), "", "지속 시간"),
+            Triple(String.format(Locale.US, "%.1f", a.distanceMeters / 1000.0), "km", "거리"),
+            Triple("${a.elevationGainMeters.roundToInt()}", "m", "상승"),
+        )
+        val colW = (w - 2 * MARGIN) / 3f
+        stats.forEachIndexed { i, (v, u, l) ->
+            val x = MARGIN + colW * i
+            fitText(value, v, colW - unit.measureText(u) - 24f, 84f)
+            c.drawText(v, x, valueBase, value)
+            if (u.isNotEmpty()) c.drawText(u, x + value.measureText(v) + 10f, valueBase, unit)
+            c.drawText(l, x, labelBase, label)
+        }
+        input.mapAttribution?.let {
+            val credit = text(0x99FFFFFF.toInt(), 20f, MEDIUM).apply { textAlign = Paint.Align.RIGHT }
+            c.drawText(it, w - 16f, h - 14f, credit)
+        }
         return out
     }
 

@@ -18,6 +18,7 @@ import com.yuchoi.upik.core.image.BitmapIO
 import com.yuchoi.upik.core.image.ExportFormat
 import com.yuchoi.upik.core.strava.ActivityStreams
 import com.yuchoi.upik.core.strava.StravaActivity
+import com.yuchoi.upik.data.map.MapTiles
 import com.yuchoi.upik.data.strava.StravaRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +48,8 @@ data class CardUiState(
     val theme: CardTheme = CardTheme.DARK,
     val showGraph: Boolean = true,
     val showLaps: Boolean = true,
+    /** Map card: route over a dark map with elevation, heart rate and pace. */
+    val showMap: Boolean = true,
     val pages: List<CardPage> = emptyList(),
     val rendering: Boolean = false,
     val saving: Boolean = false,
@@ -66,6 +69,7 @@ data class CardMessage(val text: String, val id: Long = System.nanoTime())
 class CardViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = StravaRepository(application)
+    private val mapTiles = MapTiles(application)
     private val _state = MutableStateFlow(CardUiState())
     val state: StateFlow<CardUiState> = _state.asStateFlow()
 
@@ -184,6 +188,11 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         rerender()
     }
 
+    fun toggleMap() {
+        _state.update { it.copy(showMap = !it.showMap) }
+        rerender()
+    }
+
     fun toggleLaps() {
         _state.update { it.copy(showLaps = !it.showLaps) }
         rerender()
@@ -268,7 +277,8 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                         }.getOrNull()?.also { photoBitmaps[uri] = it }
                     }
                 }
-                val pages = withContext(Dispatchers.Default) {
+                // Map tiles may be downloaded while drawing: render on the IO pool.
+                val pages = withContext(Dispatchers.IO) {
                     CardRenderer.render(
                         CardInput(
                             activity = activity,
@@ -283,6 +293,9 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                             logoWhite = null,
                             showGraph = s.showGraph,
                             showLaps = s.showLaps,
+                            showMap = s.showMap,
+                            tiles = mapTiles::get,
+                            mapAttribution = MapTiles.ATTRIBUTION,
                         ),
                     )
                 }
