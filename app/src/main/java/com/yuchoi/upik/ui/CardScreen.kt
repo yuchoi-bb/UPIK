@@ -70,6 +70,8 @@ import com.yuchoi.upik.card.CardViewModel
 import com.yuchoi.upik.core.card.CardFormat
 import com.yuchoi.upik.core.card.CardRenderer
 import com.yuchoi.upik.core.card.CardTheme
+import com.yuchoi.upik.core.card.DaySummary
+import java.time.LocalDate
 import com.yuchoi.upik.core.strava.StravaFormat
 import com.yuchoi.upik.editor.EditorViewModel
 import com.yuchoi.upik.editor.StravaStage
@@ -130,7 +132,7 @@ fun CardScreen(cardVm: CardViewModel, editorVm: EditorViewModel) {
             TopAppBar(
                 title = {
                     Text(
-                        cards.activity?.name?.ifBlank { null } ?: "기록 카드",
+                        if (cards.day != null) "오늘 하루 운동" else cards.activity?.name?.ifBlank { null } ?: "기록 카드",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -214,7 +216,34 @@ private fun ActivityList(
         }
         return
     }
+    val today = remember(editor.activities) { DaySummary.of(editor.activities, LocalDate.now()) }
     LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            // Everything done today on one card.
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(enabled = today.isNotEmpty()) { cardVm.selectDay(today) },
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("오늘 하루 운동", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (today.isEmpty()) {
+                            "오늘 기록된 운동이 아직 없어요"
+                        } else {
+                            DaySummary.totals(today) + "\n" +
+                                today.joinToString(" · ") { StravaFormat.sportLabel(it.sportType) }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
+        }
         item {
             Text(
                 "카드로 만들 활동을 고르세요",
@@ -387,8 +416,8 @@ private fun CardEditor(cards: CardUiState, cardVm: CardViewModel, onRefine: (Int
                 FilterChip(selected = cards.theme == t, onClick = { cardVm.setTheme(t) }, label = { Text(t.label) })
             }
         }
-        Section("넣을 페이지")
-        ChipRow {
+        if (cards.day == null) Section("넣을 페이지")
+        if (cards.day == null) ChipRow {
             FilterChip(selected = cards.showMap, onClick = cardVm::toggleMap, label = { Text("지도") })
             FilterChip(selected = cards.showGraph, onClick = cardVm::toggleGraph, label = { Text("페이스 · 심박") })
             FilterChip(

@@ -37,6 +37,8 @@ data class CardUiState(
     /** The "기록 카드" screen is shown (over the editor's start screen). */
     val open: Boolean = false,
     val activity: StravaActivity? = null,
+    /** "오늘 하루 운동": all of the day's activities (oldest first) on one card. */
+    val day: List<StravaActivity>? = null,
     val loading: Boolean = false,
     val error: String? = null,
     val laps: List<Lap> = emptyList(),
@@ -93,12 +95,34 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
         loadJob?.cancel()
         renderJob?.cancel()
         streams = null
-        _state.update { it.copy(activity = null, pages = emptyList(), laps = emptyList(), lapTypes = emptyList(), error = null) }
+        _state.update {
+            it.copy(activity = null, day = null, pages = emptyList(), laps = emptyList(), lapTypes = emptyList(), error = null)
+        }
+    }
+
+    /** "오늘 하루 운동": every activity of the day, each with its sport's measures. */
+    fun selectDay(activities: List<StravaActivity>) {
+        if (activities.isEmpty()) return
+        loadJob?.cancel()
+        streams = null
+        _state.update {
+            it.copy(
+                activity = activities.first(),
+                day = activities,
+                loading = false,
+                error = null,
+                laps = emptyList(),
+                lapTypes = emptyList(),
+                autoSplit = false,
+                pages = emptyList(),
+            )
+        }
+        rerender()
     }
 
     fun selectActivity(activity: StravaActivity) {
         loadJob?.cancel()
-        _state.update { it.copy(activity = activity, loading = true, error = null, pages = emptyList()) }
+        _state.update { it.copy(activity = activity, day = null, loading = true, error = null, pages = emptyList()) }
         loadJob = viewModelScope.launch {
             try {
                 val (s, laps) = withContext(Dispatchers.IO) {
@@ -296,6 +320,7 @@ class CardViewModel(application: Application) : AndroidViewModel(application) {
                             showMap = s.showMap,
                             tiles = mapTiles::get,
                             mapAttribution = MapTiles.ATTRIBUTION,
+                            day = s.day,
                         ),
                     )
                 }

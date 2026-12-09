@@ -31,7 +31,7 @@ enum class CardTheme(val label: String, val background: Int, val text: Int, val 
     LIGHT("라이트", 0xFFF7F7F8.toInt(), 0xFF111111.toInt(), 0xFF5B5B63.toInt(), 0x14000000),
 }
 
-enum class CardPageKind { MAP, PHOTO, GRAPH, LAPS }
+enum class CardPageKind { MAP, PHOTO, GRAPH, LAPS, DAY }
 
 class CardPage(val kind: CardPageKind, val title: String, val bitmap: Bitmap)
 
@@ -54,6 +54,8 @@ class CardInput(
     val tiles: ((TileKey) -> Bitmap?)? = null,
     /** Credit line for the map tiles. */
     val mapAttribution: String? = null,
+    /** "오늘 하루 운동": the day's activities (oldest first); [activity] is then the first one. */
+    val day: List<StravaActivity>? = null,
 )
 
 /**
@@ -78,6 +80,15 @@ object CardRenderer {
     }
 
     fun render(input: CardInput): List<CardPage> = buildList {
+        val day = input.day
+        if (day != null) {
+            input.photos.forEachIndexed { i, photo -> add(CardPage(CardPageKind.PHOTO, "사진 ${i + 1}", photoPage(input, photo))) }
+            val pages = dayPages(input, day)
+            pages.forEachIndexed { i, b ->
+                add(CardPage(CardPageKind.DAY, if (pages.size > 1) "오늘 하루 운동 ${i + 1}/${pages.size}" else "오늘 하루 운동", b))
+            }
+            return@buildList
+        }
         if (input.showMap) mapPage(input)?.let { add(CardPage(CardPageKind.MAP, "지도", it)) }
         input.photos.forEachIndexed { i, photo -> add(CardPage(CardPageKind.PHOTO, "사진 ${i + 1}", photoPage(input, photo))) }
         if (input.showGraph) graphPage(input)?.let { add(CardPage(CardPageKind.GRAPH, "페이스 · 심박", it)) }
@@ -116,10 +127,11 @@ object CardRenderer {
         input.logoWhite?.let { drawLogo(c, it, MARGIN, top, 200f, shadow = true) }
 
         val a = input.activity
+        val day = input.day
         val white = 0xFFFFFFFF.toInt()
         val value = text(white, 80f, VALUE).apply { setShadowLayer(10f, 0f, 2f, 0x66000000) }
         val label = text(0xFFD4D4D8.toInt(), 30f, MEDIUM)
-        val stats = summaryStats(a).take(3)
+        val stats = if (day != null) dayStats(day) else summaryStats(a).take(3)
         val colW = (w - 2 * MARGIN) / stats.size
         val vf = value.fontMetrics
         val lf = label.fontMetrics
@@ -133,13 +145,108 @@ object CardRenderer {
         }
         var y = valueBase + vf.ascent - 24f
         val sub = text(0xFFE4E4E7.toInt(), 32f, MEDIUM)
-        subtitle(a)?.let {
+        val subText = if (day != null) daySubtitle(a) else subtitle(a)
+        subText?.let {
             c.drawText(ellipsize(it, sub, w - 2 * MARGIN), MARGIN, y - sub.fontMetrics.descent, sub)
             y -= (sub.fontMetrics.descent - sub.fontMetrics.ascent) + 6f
         }
         val name = text(white, 50f, BOLD).apply { setShadowLayer(10f, 0f, 2f, 0x66000000) }
-        if (a.name.isNotBlank()) c.drawText(ellipsize(a.name, name, w - 2 * MARGIN), MARGIN, y - name.fontMetrics.descent, name)
+        val nameText = if (day != null) "오늘 하루 운동" else a.name
+        if (nameText.isNotBlank()) c.drawText(ellipsize(nameText, name, w - 2 * MARGIN), MARGIN, y - name.fontMetrics.descent, name)
         return out
+    }
+
+    // ------------------------------------------------------------------ day
+
+    private val DAY_DATE: java.time.format.DateTimeFormatter =
+        java.time.format.DateTimeFormatter.ofPattern("yyyy/MM/dd (E)", Locale.KOREA)
+
+    private fun daySubtitle(a: StravaActivity): String? = a.startLocal?.let { DAY_DATE.format(it) }
+
+    /** Count, total time and total distance of the day. */
+    private fun dayStats(day: List<StravaActivity>): List<Pair<String, String>> {
+        val sec = day.sumOf { if (it.movingTimeSec > 0) it.movingTimeSec else it.elapsedTimeSec }
+        val meters = day.filter { it.distanceMeters >= 10.0 }.sumOf { it.distanceMeters }
+        return listOfNotNull(
+            "운동" to "${day.size}개",
+            "총 시간" to StravaFormat.duration(sec),
+            if (meters > 0) "총 거리" to String.format(Locale.US, "%.1f km", meters / 1000.0) else null,
+        )
+    }
+
+    private fun sportColor(sportType: String): Int = when (StravaFormat.kindOf(sportType)) {
+        SportKind.FOOT -> com.yuchoi.upik.core.strava.StravaOrange.ARGB
+        SportKind.RIDE -> 0xFF4C6EF5.toInt()
+        SportKind.SWIM -> 0xFF15AABF.toInt()
+        SportKind.OTHER -> 0xFF7950F2.toInt()
+    }
+
+    /**
+     * "오늘 하루 운동": one block per activity — sport and name, then distance, time and the
+     * measure that fits the sport (pace, speed, pace per 100 m) — with the day's totals.
+     */
+    private fun dayPages(input: CardInput, day: List<StravaActivity>): List<Bitmap> {
+        val w = input.format.width
+        val h = input.format.height
+        val t = input.theme
+        val story = input.format == CardFormat.STORY
+        val top = MARGIN + if (story) 120f else 0f
+        val bottom = h - MARGIN - if (story) 200f else 0f
+        val blockH = if (story) 230f else 196f
+        val footerH = 100f
+        val title = "오늘 하루 운동"
+        val sub = listOfNotNull(daySubtitle(input.activity), DaySummary.totals(day)).joinToString(" · ")
+        val scratch = Canvas(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888))
+        val listTop = header(scratch, input, top, title, sub, draw = false) + 40f
+        val perPage = TablePages.rowsFitting(bottom - footerH - listTop, blockH)
+        val ranges = TablePages.split(day.size, perPage)
+        val inner = w - 2 * MARGIN
+        val colW = inner / 3f
+
+        return ranges.mapIndexed { pageIndex, range ->
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(out)
+            c.drawColor(t.background)
+            val pageSub = if (ranges.size > 1) "$sub · ${pageIndex + 1}/${ranges.size}" else sub
+            var y = header(c, input, top, title, pageSub) + 40f
+            val pill = text(0xFFFFFFFF.toInt(), 30f, BOLD)
+            val name = text(t.sub, 32f, MEDIUM)
+            val label = text(t.sub, 26f, MEDIUM)
+            val value = text(t.text, 58f, VALUE)
+            for (i in range) {
+                val a = day[i]
+                val row = DaySummary.row(a)
+                // Divider above every block but the first.
+                if (i != range.first) c.drawRect(MARGIN, y - 1f, w - MARGIN, y + 1f, Paint().apply { color = t.line or (0x30 shl 24) })
+                val y0 = y + 22f
+                // Sport pill + activity name.
+                val pf = pill.fontMetrics
+                val ph = (pf.descent - pf.ascent) + 14f
+                val pw = pill.measureText(row.sport) + 36f
+                c.drawRoundRect(RectF(MARGIN, y0, MARGIN + pw, y0 + ph), ph / 2f, ph / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = sportColor(a.sportType) })
+                c.drawText(row.sport, MARGIN + 18f, y0 + ph / 2f + textMid(pill), pill)
+                if (row.name.isNotBlank() && row.name != row.sport) {
+                    val nx = MARGIN + pw + 20f
+                    c.drawText(ellipsize(row.name, name, w - MARGIN - nx), nx, y0 + ph / 2f + textMid(name), name)
+                }
+                // Distance · time · pace (or speed).
+                val ly = y0 + ph + 18f
+                val cells = listOf("거리" to row.distance, "시간" to row.time, row.rateLabel to row.rate)
+                cells.forEachIndexed { col, (l, v) ->
+                    val x = MARGIN + colW * col
+                    c.drawText(l, x, ly - label.fontMetrics.ascent, label)
+                    fitText(value, v, colW - 16f, 58f)
+                    c.drawText(v, x, ly + (label.fontMetrics.descent - label.fontMetrics.ascent) + 2f - value.fontMetrics.ascent, value)
+                }
+                y += blockH
+            }
+            if (pageIndex == ranges.lastIndex && day.size > 1) {
+                val s = text(t.text, 32f, BOLD)
+                c.drawRect(MARGIN, y + 8f, w - MARGIN, y + 10f, Paint().apply { color = t.line or (0x40 shl 24) })
+                c.drawText(ellipsize(DaySummary.bySport(day), s, inner), MARGIN, y + 34f - s.fontMetrics.ascent, s)
+            }
+            out
+        }
     }
 
     // ------------------------------------------------------------------ map
